@@ -1,0 +1,108 @@
+import asyncio
+import os
+from collections.abc import AsyncIterator, Callable
+
+import pytest
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessageChunk, BaseMessage
+
+os.environ.setdefault("LLM_BASE_URL", "http://test.local/v1")
+os.environ.setdefault("LLM_MODEL", "test-model")
+os.environ.setdefault("LLM_API_KEY", "test-key")
+
+from app.config import Settings, get_settings  # noqa: E402
+from app.llm import get_chat_model, get_structured_model  # noqa: E402
+from app.main import create_app  # noqa: E402
+
+
+class FakeChatModel:
+    def __init__(
+        self,
+        chunks: list[str],
+        *,
+        error_at: int | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        self.chunks = list(chunks)
+        self.error_at = error_at
+        self.error = error
+        self.calls: list[list[BaseMessage]] = []
+
+    async def astream(
+        self,
+        messages: list[BaseMessage],
+    ) -> AsyncIterator[AIMessageChunk]:
+        self.calls.append(list(messages))
+        for index, text in enumerate(self.chunks):
+            if self.error is not None and self.error_at == index:
+                raise self.error
+            yield AIMessageChunk(content=text)
+            await asyncio.sleep(0)
+        if self.error is not None and self.error_at == len(self.chunks):
+            raise self.error
+
+
+class FakeStructuredModel:
+    def __init__(self, *, result: object = None, error: Exception | None = None):
+        self.result = result
+        self.error = error
+        self.prompts: list[str] = []
+
+    async def ainvoke(self, prompt: str) -> object:
+        self.prompts.append(prompt)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+@pytest.fixture
+def fake_chat_model() -> type[FakeChatModel]:
+    return FakeChatModel
+
+
+@pytest.fixture
+def fake_structured_model() -> type[FakeStructuredModel]:
+    return FakeStructuredModel
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return Settings(
+        _env_file=None,
+        llm_base_url="http://test.local/v1",
+        llm_model="test-model",
+        llm_api_key="test-key",
+        llm_temperature=0.3,
+        llm_max_output_tokens=100,
+        llm_context_tokens=1000,
+        brand_name="MewShop",
+        service_channel="在线客服",
+    )
+
+
+@pytest.fixture
+def make_client(
+    settings: Settings,
+) -> Callable[..., tuple[TestClient, object]]:
+    def factory(
+        *,
+        chat_model: FakeChatModel | None = None,
+        structured_model: FakeStructuredModel | None = None,
+        setting_overrides: dict[str, object] | None = None,
+    ) -> tuple[TestClient, object]:
+        active_settings = settings
+        if setting_overrides:
+            active_settings = settings.model_copy(update=setting_overrides)
+
+        app = create_app(validate_settings=False)
+        app.dependency_overrides[get_settings] = lambda: active_settings
+        if chat_model is not None:
+            app.dependency_overrides[get_chat_model] = lambda: chat_model
+        if structured_model is not None:
+            app.dependency_overrides[get_structured_model] = (
+                lambda: structured_model
+            )
+
+        return TestClient(app), app
+
+    return factory
