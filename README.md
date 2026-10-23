@@ -48,7 +48,7 @@ uv run uvicorn app.main:app --reload
 ```bash
 curl -N -X POST http://127.0.0.1:8000/api/chat/stream \
   -H "Content-Type: application/json" \
-  -d '{"message":"你好，我的耳机坏了","conversation_id":"demo-1"}'
+  --data-binary @demo/chat-round1.json
 ```
 
 事件：`meta` → `token*` → `done`；失败时为 `meta` → `error`。
@@ -58,7 +58,7 @@ curl -N -X POST http://127.0.0.1:8000/api/chat/stream \
 ```bash
 curl -N -X POST http://127.0.0.1:8000/api/chat/stream \
   -H "Content-Type: application/json" \
-  -d '{"message":"我刚才说哪里坏了？","conversation_id":"demo-1"}'
+  --data-binary @demo/chat-round2.json
 ```
 
 会话保存在进程内存，重启即丢，单 worker 有效。
@@ -70,7 +70,7 @@ curl -N -X POST http://127.0.0.1:8000/api/chat/stream \
 ```bash
 curl -X POST http://127.0.0.1:8000/api/after-sales/extract \
   -H "Content-Type: application/json" \
-  -d '{"text":"订单 A12345 收到的耳机是坏的，我想换一个新的"}'
+  --data-binary @demo/after-sales.json
 ```
 
 返回：
@@ -80,6 +80,8 @@ curl -X POST http://127.0.0.1:8000/api/after-sales/extract \
 ```
 
 `issue_type` 枚举：`refund`、`return_refund`、`exchange`、`reshipment`、`repair`、`logistics_issue`、`other`。
+
+> 说明：以上命令使用 `--data-binary @file` 读取 `demo/` 下的 UTF-8 payload 文件。Windows Git Bash 下内联中文 `curl -d` 可能被终端转码导致 body 解析失败；文件方式能保证 UTF-8 原样发送。Linux/macOS 用户也可直接复用同样的文件式命令。
 
 ## 测试
 
