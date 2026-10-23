@@ -39,6 +39,9 @@ uv run uvicorn app.main:app --reload
 
 服务默认监听 `http://127.0.0.1:8000`。
 
+- 请在仓库根目录运行上述命令（`demo/` 路径为相对路径）。
+- 缺少必要的 `.env` 键时服务会在启动时报错；生成式 API 文档见 `/docs` 或 `/openapi.json`；停止服务用 Ctrl+C。
+
 ## 接口
 
 ### 流式对话
@@ -53,6 +56,9 @@ curl -N -X POST http://127.0.0.1:8000/api/chat/stream \
 
 事件：`meta` → `token*` → `done`；失败时为 `meta` → `error`。
 
+- 流开始前的校验失败返回普通 HTTP JSON（不建立 SSE 流）：请求字段非法 → `422`；系统提示 + 当前消息超出 token 预算 → `413`。
+- 仅流开始后的失败走 `meta` → `error`；错误码：`upstream_error`、`empty_response`、`context_budget`。
+
 同一 `conversation_id` 的第二轮会自动带上第一轮历史：
 
 ```bash
@@ -61,7 +67,7 @@ curl -N -X POST http://127.0.0.1:8000/api/chat/stream \
   --data-binary @demo/chat-round2.json
 ```
 
-会话保存在进程内存，重启即丢，单 worker 有效。
+会话保存在进程内存，重启即丢，单 worker 有效。多轮上下文要求第一轮与第二轮打到同一个运行中的服务进程：先发第一轮再发第二轮；重启进程会丢失内存会话，单独发第二轮将没有前一轮上下文。
 
 ### 售后信息提取
 
@@ -76,10 +82,12 @@ curl -X POST http://127.0.0.1:8000/api/after-sales/extract \
 返回：
 
 ```json
-{"order_id":"A12345","issue_type":"exchange","expected_resolution":"换货"}
+{"order_id":"A12345","issue_type":"exchange","expected_resolution":"换一个新的耳机"}
 ```
 
 `issue_type` 枚举：`refund`、`return_refund`、`exchange`、`reshipment`、`repair`、`logistics_issue`、`other`。
+
+`expected_resolution` 是模型生成的自然语言，措辞可能随运行变化（上述为一次真实运行的示例）。提取失败返回 `502` JSON，含通用错误信息。
 
 > 说明：以上命令使用 `--data-binary @file` 读取 `demo/` 下的 UTF-8 payload 文件。Windows Git Bash 下内联中文 `curl -d` 可能被终端转码导致 body 解析失败；文件方式能保证 UTF-8 原样发送。Linux/macOS 用户也可直接复用同样的文件式命令。
 
