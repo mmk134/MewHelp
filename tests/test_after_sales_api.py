@@ -107,3 +107,53 @@ def test_extract_rejects_empty_text(
     response = client.post("/api/after-sales/extract", json={"text": ""})
 
     assert response.status_code == 422
+
+
+def test_extract_normalizes_dict_result(
+    make_client,
+    fake_structured_model,
+) -> None:
+    client, _ = make_client(
+        structured_model=fake_structured_model(
+            result={
+                "order_id": " A1 ",
+                "issue_type": "refund",
+                "expected_resolution": "退款",
+            }
+        ),
+    )
+
+    response = client.post(
+        "/api/after-sales/extract",
+        json={"text": "订单 A1 的耳机坏了，想退款"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "order_id": "A1",
+        "issue_type": "refund",
+        "expected_resolution": "退款",
+    }
+
+
+def test_extract_whitespace_only_order_id_becomes_null(
+    make_client,
+    fake_structured_model,
+) -> None:
+    client, _ = make_client(
+        structured_model=fake_structured_model(
+            result=AfterSalesInfo(
+                order_id="   ",
+                issue_type=IssueType.other,
+                expected_resolution=None,
+            )
+        ),
+    )
+
+    response = client.post(
+        "/api/after-sales/extract",
+        json={"text": "东西有问题"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["order_id"] is None
