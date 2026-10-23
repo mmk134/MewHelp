@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.config import get_settings
-from app.routers import chat
+from app.routers import after_sales, chat
 from app.sessions import SessionStore
 
 
@@ -21,6 +21,7 @@ def create_app(*, validate_settings: bool = True) -> FastAPI:
     )
     app.state.session_store = SessionStore()
     app.include_router(chat.router)
+    app.include_router(after_sales.router)
     return app
 
 
