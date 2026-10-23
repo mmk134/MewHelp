@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,7 +14,7 @@ class Settings(BaseSettings):
 
     llm_base_url: str = Field(min_length=1)
     llm_model: str = Field(min_length=1)
-    llm_api_key: str = Field(min_length=1)
+    llm_api_key: SecretStr = Field(min_length=1)
     llm_temperature: float = Field(default=0.3, ge=0.0, le=2.0)
     llm_max_output_tokens: int = Field(default=1024, gt=0)
     llm_context_tokens: int = Field(default=4000, gt=0)

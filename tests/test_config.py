@@ -36,3 +36,10 @@ def test_context_budget_must_exceed_output_budget() -> None:
 def test_api_key_must_not_be_empty() -> None:
     with pytest.raises(ValidationError):
         make_settings(llm_api_key="")
+
+
+def test_api_key_is_masked_in_repr_and_dump() -> None:
+    settings = make_settings()
+    assert "test-key" not in repr(settings)
+    assert settings.llm_api_key.get_secret_value() == "test-key"
+    assert settings.model_dump()["llm_api_key"] != "test-key"
