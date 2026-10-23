@@ -63,7 +63,7 @@ async def chat_stream(
 
     if required_fixed_tokens(system_prompt, payload.message) > input_budget:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="消息超过上下文预算，请缩短后重试",
         )
 

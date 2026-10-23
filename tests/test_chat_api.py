@@ -1,4 +1,5 @@
 import json
+import re
 
 
 def parse_sse(raw: str) -> list[tuple[str, dict]]:
@@ -35,6 +36,8 @@ def test_chat_stream_emits_meta_tokens_and_done(
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["x-accel-buffering"] == "no"
     events = parse_sse(response.text)
     assert [event for event, _ in events] == [
         "meta",
@@ -126,6 +129,49 @@ def test_over_budget_returns_413_before_streaming(
 
     assert response.status_code == 413
     assert model.calls == []
+
+
+def test_generates_conversation_id_when_omitted(
+    make_client,
+    fake_chat_model,
+) -> None:
+    model = fake_chat_model(["自动生成的回复"])
+    client, app = make_client(chat_model=model)
+
+    response = client.post(
+        "/api/chat/stream",
+        json={"message": "你好"},
+    )
+
+    assert response.status_code == 200
+    events = parse_sse(response.text)
+    assert [event for event, _ in events] == ["meta", "token", "done"]
+    generated_id = events[0][1]["conversation_id"]
+    assert re.fullmatch(r"[0-9a-f]{32}", generated_id)
+    assert events[-1][1]["conversation_id"] == generated_id
+    assert [m.content for m in app.state.session_store.history(generated_id)] == [
+        "你好",
+        "自动生成的回复",
+    ]
+
+
+def test_empty_reply_emits_error_and_does_not_commit(
+    make_client,
+    fake_chat_model,
+) -> None:
+    model = fake_chat_model([])
+    client, app = make_client(chat_model=model)
+
+    response = client.post(
+        "/api/chat/stream",
+        json={"message": "你好", "conversation_id": "demo-1"},
+    )
+
+    assert response.status_code == 200
+    events = parse_sse(response.text)
+    assert [event for event, _ in events] == ["meta", "error"]
+    assert events[-1][1]["code"] == "empty_response"
+    assert app.state.session_store.history("demo-1") == []
 
 
 def test_invalid_conversation_id_returns_422(
