@@ -1,0 +1,12 @@
+{"id":"exchange_basic","text":"订单 A12345，耳机收到就是坏的，想换一个新的","expected_order_id":"A12345","expected_issue_type":"exchange","expected_resolution_keywords":["换"]}
+{"id":"return_refund_size","text":"上周买的鞋子尺码不合适，订单号 SH20261001，能退货退款吗","expected_order_id":"SH20261001","expected_issue_type":"return_refund","expected_resolution_keywords":["退货","退款"]}
+{"id":"reship_missing_item","text":"订单 D-7788 少发了一个杯子，麻烦补发","expected_order_id":"D-7788","expected_issue_type":"reshipment","expected_resolution_keywords":["补发"]}
+{"id":"repair_zipper","text":"我买的外套拉链坏了，订单 M9001，可以维修吗","expected_order_id":"M9001","expected_issue_type":"repair","expected_resolution_keywords":["维修"]}
+{"id":"logistics_not_updated","text":"订单 5566 物流三天没更新，帮我查查","expected_order_id":"5566","expected_issue_type":"logistics_issue","expected_resolution_keywords":["查","物流","核实"]}
+{"id":"refund_direct","text":"收到的商品和描述不一样，我要退款，订单 P2026","expected_order_id":"P2026","expected_issue_type":"refund","expected_resolution_keywords":["退款"]}
+{"id":"off_topic","text":"你们家这个活动什么时候结束？","expected_order_id":null,"expected_issue_type":"other","expected_resolution_keywords":[]}
+{"id":"missing_order_ambiguous","text":"东西坏了，订单号我忘了","expected_order_id":null,"expected_issue_type":"other","expected_resolution_keywords":[]}
+{"id":"exchange_screen_crack","text":"订单 ABC-123，刚收到就发现屏幕有裂纹，要求换货并尽快处理","expected_order_id":"ABC-123","expected_issue_type":"exchange","expected_resolution_keywords":["换货"]}
+{"id":"return_refund_quality","text":"订单 Q778，商品有质量问题，请退货退款","expected_order_id":"Q778","expected_issue_type":"return_refund","expected_resolution_keywords":["退货","退款"]}
+{"id":"reship_glue","text":"订单号 90210，鞋子穿了三天开胶，能补发一双新的吗","expected_order_id":"90210","expected_issue_type":"reshipment","expected_resolution_keywords":["补发"]}
+{"id":"logistics_signed_not_received","text":"订单 A888 物流显示签收但我没收到，麻烦核实一下","expected_order_id":"A888","expected_issue_type":"logistics_issue","expected_resolution_keywords":["核实","物流","查"]}
