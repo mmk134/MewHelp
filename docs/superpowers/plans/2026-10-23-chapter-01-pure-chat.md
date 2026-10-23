@@ -1644,7 +1644,7 @@ def load_cases() -> list[dict]:
 def normalize_order_id(value: str | None) -> str | None:
     if value is None:
         return None
-    normalized = value.strip().lower()
+    normalized = value.strip()
     return normalized or None
 
 

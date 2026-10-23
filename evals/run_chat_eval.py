@@ -29,7 +29,7 @@ def message_text(response: object) -> str:
 
 async def evaluate() -> int:
     settings = get_settings()
-    model = build_chat_model(settings, temperature=0)
+    model = build_chat_model(settings, temperature=settings.llm_temperature)
     system_prompt = render_system_prompt(
         settings.brand_name,
         settings.service_channel,
@@ -38,12 +38,17 @@ async def evaluate() -> int:
     failures = 0
 
     for case in cases:
-        response = await model.ainvoke(
-            [
-                SystemMessage(content=system_prompt),
-                HumanMessage(content=case["message"]),
-            ]
-        )
+        try:
+            response = await model.ainvoke(
+                [
+                    SystemMessage(content=system_prompt),
+                    HumanMessage(content=case["message"]),
+                ]
+            )
+        except Exception as exc:
+            failures += 1
+            print(f"[ERROR] {case['id']}: {type(exc).__name__}: {exc}")
+            continue
         reply = message_text(response)
         forbidden_hits = [
             phrase for phrase in case["forbidden_any"] if phrase in reply
@@ -62,6 +67,7 @@ async def evaluate() -> int:
         print(f"forbidden_hits={forbidden_hits}")
 
     print("\n=== chat eval summary ===")
+    print(f"temperature={settings.llm_temperature}")
     print(f"total={len(cases)} failures={failures}")
     print(f"gate={'PASS' if failures == 0 else 'FAIL'}")
     return 0 if failures == 0 else 1
