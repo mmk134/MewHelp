@@ -3,6 +3,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from app.context import (
     ContextBudgetError,
+    build_agent_messages,
     build_chat_messages,
     required_fixed_tokens,
 )
@@ -67,3 +68,37 @@ def test_current_message_over_budget_raises() -> None:
             context_tokens=100,
             max_output_tokens=50,
         )
+
+
+def test_agent_messages_keep_complete_pairs() -> None:
+    history = [
+        HumanMessage(content="旧问题" * 40),
+        AIMessage(content="旧回答" * 40),
+        HumanMessage(content="新问题"),
+        AIMessage(content="新回答"),
+    ]
+    messages = build_agent_messages(
+        system_prompt="系统",
+        history=history,
+        user_input="当前问题",
+        context_tokens=120,
+        max_output_tokens=50,
+    )
+    assert messages[0].content == "系统"
+    assert messages[-1].content == "当前问题"
+    assert any(m.content == "新问题" for m in messages)
+    assert any(m.content == "新回答" for m in messages)
+    assert all("旧问题" not in str(m.content) for m in messages)
+    assert all("旧回答" not in str(m.content) for m in messages)
+
+
+def test_agent_messages_drop_orphans() -> None:
+    history = [AIMessage(content="孤儿回答"), HumanMessage(content="问题")]
+    messages = build_agent_messages(
+        system_prompt="系统",
+        history=history,
+        user_input="当前",
+        context_tokens=500,
+        max_output_tokens=50,
+    )
+    assert [m.content for m in messages] == ["系统", "当前"]
