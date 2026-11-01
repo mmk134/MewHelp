@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f1ebdf">
+  <title>MewShop 售后客服 · 小M</title>
+  <meta name="description" content="MewShop 售后客服在线对话：订单问题、退换货、物流异常，直接告诉小M。">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,600;0,9..144,700;1,9..144,600&family=IBM+Plex+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&family=Noto+Serif+SC:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23201c17'/%3E%3Cpath d='M16 44V20h7l9 13 9-13h7v24h-7V31l-9 12-9-12v13z' fill='%23fbf7ee'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="grain" aria-hidden="true"></div>
+
+  <main class="page">
+    <aside class="story" aria-label="关于 MewShop 售后">
+      <div class="story-top">
+        <a class="logo" href="/" aria-label="MewShop Care Desk">
+          <span class="logo-mark">M</span>
+          <span class="logo-word">MEWSHOP<small>CARE DESK</small></span>
+        </a>
+        <span class="issue">NO. 01 / AFTERSALES</span>
+      </div>
+
+      <div class="story-copy">
+        <p class="eyebrow"><span class="eyebrow-dot"></span>售后专席 · 09:00—23:00</p>
+        <h1><span class="headline-line">让每一次售后，</span><br><em>都被好好接住。</em></h1>
+        <p class="intro">订单出了岔子，不必先组织好措辞。把订单号、问题现象和期望的处理方式告诉小M，剩下的我们一起理清。</p>
+      </div>
+
+      <div class="principles" aria-label="服务原则">
+        <article class="principle">
+          <span>01</span>
+          <p><strong>先确认，再处理</strong>不猜订单、不编物流，信息不足时先向你确认。</p>
+        </article>
+        <article class="principle">
+          <span>02</span>
+          <p><strong>不越权承诺</strong>退款、赔付与时效以核实结果为准，不让空头承诺浪费你的时间。</p>
+        </article>
+      </div>
+
+      <div class="story-foot">
+        <span>MEWSHOP / CUSTOMER CARE</span>
+        <span class="foot-line" aria-hidden="true"></span>
+        <span>SSE LIVE</span>
+      </div>
+    </aside>
+
+    <section class="chat" aria-label="MewShop 售后客服对话">
+      <header class="chat-head">
+        <div class="agent">
+          <div class="avatar" aria-hidden="true"><span>M</span><i></i></div>
+          <div class="agent-copy">
+            <p class="agent-name">小M <span>·</span> 售后客服</p>
+            <p class="agent-status"><span class="live-dot"></span>在线，通常 1 分钟内回复</p>
+          </div>
+        </div>
+        <div class="head-actions">
+          <span class="thread-chip" id="thread-chip" title="当前会话编号">NEW THREAD</span>
+          <button class="new-chat" id="new-chat" type="button">新对话</button>
+        </div>
+      </header>
+
+      <div class="messages" id="messages" role="log" aria-live="polite" aria-label="对话消息"></div>
+
+      <form class="composer" id="composer" autocomplete="off">
+        <div class="composer-box">
+          <label class="sr-only" for="message">输入你的售后问题</label>
+          <textarea id="message" name="message" rows="1" maxlength="8000"
+            placeholder="说说你遇到的问题，比如「订单号 A12345，耳机坏了」"></textarea>
+          <button class="send" id="send" type="submit" aria-label="发送消息" disabled>
+            <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 12h14M13 6l6 6-6 6"></path>
+            </svg>
+            <span class="stop-icon" aria-hidden="true"></span>
+          </button>
+        </div>
+        <div class="composer-meta">
+          <span>Shift + Enter 换行</span>
+          <span class="stream-meta"><span class="stream-dot" id="stream-dot"></span><span id="stream-state">SSE · 实时连接</span></span>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <noscript><p class="noscript">请启用 JavaScript 以使用在线客服。</p></noscript>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
