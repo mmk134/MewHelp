@@ -1,9 +1,23 @@
+from datetime import datetime as _real_datetime
+
 from sqlalchemy import select
 
+import app.db.repositories.tickets as tickets_mod
 from app.db.models import Conversation, FAQ, Message, Ticket
 from app.db.repositories.conversations import ConversationRepository
 from app.db.repositories.faq import FAQRepository
 from app.db.repositories.tickets import TicketRepository
+
+
+class _FixedDatetime:
+    @staticmethod
+    def now() -> _real_datetime:
+        return _real_datetime(2026, 1, 1, 0, 0, 0)
+
+
+class _FakeUuid:
+    def __init__(self, hex_value: str) -> None:
+        self.hex = hex_value
 
 
 async def test_conversation_messages_are_ordered(test_sessionmaker, clean_db) -> None:
@@ -51,6 +65,42 @@ async def test_ticket_creation_sets_handoff_status(
         assert stored.ticket_type == "投诉"
         assert refreshed is not None
         assert refreshed.status == "已转人工"
+
+
+async def test_ticket_creation_retries_on_ticket_no_collision(
+    test_sessionmaker, clean_db, monkeypatch
+) -> None:
+    fixed_dt = _real_datetime(2026, 1, 1, 0, 0, 0)
+    collision_ticket_no = f"T{fixed_dt:%Y%m%d%H%M%S}ABCD"
+
+    async with test_sessionmaker() as session:
+        conversation = await ConversationRepository(session).create("u1")
+        await session.commit()
+        conversation_id = conversation.id
+
+    async with test_sessionmaker() as session:
+        session.add(
+            Ticket(
+                ticket_no=collision_ticket_no,
+                conversation_id=conversation_id,
+                description="pre-existing",
+                ticket_type="咨询",
+                status="待处理",
+            )
+        )
+        await session.commit()
+
+    hex_values = iter(["abcd" + "0" * 28, "ef12" + "0" * 28])
+    monkeypatch.setattr(tickets_mod, "datetime", _FixedDatetime)
+    monkeypatch.setattr(tickets_mod, "uuid4", lambda: _FakeUuid(next(hex_values)))
+
+    async with test_sessionmaker() as session:
+        ticket = await TicketRepository(session).create(
+            conversation_id, "需要人工", "投诉"
+        )
+
+    assert ticket.ticket_no.startswith("T")
+    assert ticket.ticket_no != collision_ticket_no
 
 
 async def test_assistant_message_tool_calls_json_roundtrip(
