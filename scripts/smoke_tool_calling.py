@@ -1,4 +1,8 @@
 import asyncio
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from langchain.tools import tool
 from langchain_core.messages import HumanMessage
@@ -23,6 +27,8 @@ async def main() -> None:
         raise SystemExit("UPSTREAM_DID_NOT_RETURN_TOOL_CALLS")
     if response.tool_calls[0]["name"] != "echo_order":
         raise SystemExit(f"UNEXPECTED_TOOL: {response.tool_calls[0]['name']}")
+    if response.tool_calls[0]["args"].get("order_id") != "1001":
+        raise SystemExit(f"UNEXPECTED_ARGS: {response.tool_calls[0]['args']}")
 
 
 if __name__ == "__main__":
