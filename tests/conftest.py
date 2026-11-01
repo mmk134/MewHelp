@@ -3,14 +3,18 @@ import os
 from collections.abc import AsyncIterator, Callable
 
 import pytest
+import pytest_asyncio
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessageChunk, BaseMessage
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 os.environ.setdefault("LLM_BASE_URL", "http://test.local/v1")
 os.environ.setdefault("LLM_MODEL", "test-model")
 os.environ.setdefault("LLM_API_KEY", "test-key")
 
 from app.config import Settings, get_settings  # noqa: E402
+from app.db.models import Conversation, FAQ, Message, Ticket  # noqa: E402
 from app.llm import get_chat_model, get_structured_model  # noqa: E402
 from app.main import create_app  # noqa: E402
 
@@ -111,3 +115,23 @@ def make_client(
         return TestClient(app), app
 
     return factory
+
+
+@pytest_asyncio.fixture
+async def test_sessionmaker():
+    test_settings = Settings()
+    engine = create_async_engine(test_settings.test_database_url, pool_pre_ping=True)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    yield factory
+    await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def clean_db(test_sessionmaker):
+    async with test_sessionmaker() as session:
+        await session.execute(delete(Ticket))
+        await session.execute(delete(Message))
+        await session.execute(delete(Conversation))
+        await session.execute(delete(FAQ))
+        await session.commit()
+    yield
