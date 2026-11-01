@@ -76,6 +76,18 @@ async def test_chat_not_found_is_pre_stream_404(settings) -> None:
     assert response.status_code == 404
 
 
+async def test_chat_open_runtime_error_is_pre_stream_503(settings) -> None:
+    service = FakeChatService(open_error=RuntimeError("db down"))
+    async with make_async_client(settings, service) as client:
+        response = await client.post(
+            "/api/chat/stream",
+            json={"message": "你好", "conversation_id": None},
+        )
+    assert response.status_code == 503
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.json()["detail"] == "数据库暂时不可用，请稍后重试"
+
+
 async def test_chat_bad_request_is_422(settings) -> None:
     async with make_async_client(settings, FakeChatService()) as client:
         response = await client.post(

@@ -324,3 +324,51 @@ async def test_final_persist_failure_yields_database_error(
 
     assert [e["event"] for e in events] == ["token", "error"]
     assert events[-1]["data"]["code"] == "database_error"
+
+
+async def test_complete_tool_turn_replays_only_user_and_final_assistant(
+    test_sessionmaker, clean_db, settings
+) -> None:
+    decision = FakeDecisionModel(
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "query_logistics", "args": {"order_id": "1001"}, "id": "call_9"}
+            ],
+        )
+    )
+    final = FakeFinalModel(["您的订单正在派送。"])
+    registry = FakeRegistry(
+        ToolExecutionResult(
+            ok=True,
+            tool="query_logistics",
+            data={"status": "运输中"},
+            duration_ms=12,
+        )
+    )
+    service = make_service(test_sessionmaker, settings, decision, final, registry)
+    conversation_id = await service.open_conversation(None)
+    await collect_events(service, conversation_id, "订单 1001 的物流到哪了")
+
+    second_decision = FakeDecisionModel(AIMessage(content="", tool_calls=[]))
+    second_final = FakeFinalModel(["好的"])
+    second_registry = FakeRegistry(ToolExecutionResult(ok=True, tool="x"))
+    second_service = make_service(
+        test_sessionmaker, settings, second_decision, second_final, second_registry
+    )
+    await collect_events(second_service, conversation_id, "谢谢")
+
+    replayed = second_decision.bound_model.calls[0]
+    assert [type(m).__name__ for m in replayed] == [
+        "SystemMessage",
+        "HumanMessage",
+        "AIMessage",
+        "HumanMessage",
+    ]
+
+    contents = [str(m.content) for m in replayed]
+    assert contents[1] == "订单 1001 的物流到哪了"
+    assert contents[2] == "您的订单正在派送。"
+    assert contents[3] == "谢谢"
+    assert all("query_logistics" not in c for c in contents)
+    assert all("运输中" not in c for c in contents)

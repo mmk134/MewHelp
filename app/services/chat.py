@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -72,11 +73,11 @@ def normalize_tool_call(tool_call: Any) -> dict[str, Any]:
     if isinstance(tool_call, dict):
         name = tool_call.get("name") or ""
         args = tool_call.get("args") or {}
-        call_id = tool_call.get("id") or ""
+        call_id = tool_call.get("id") or uuid.uuid4().hex
     else:
         name = getattr(tool_call, "name", "") or ""
         args = getattr(tool_call, "args", {}) or {}
-        call_id = getattr(tool_call, "id", "") or ""
+        call_id = getattr(tool_call, "id", "") or uuid.uuid4().hex
     return {"name": name, "args": args, "id": call_id}
 
 
@@ -213,6 +214,12 @@ class ChatService:
                 async for event in self._stream_final(conversation_id, messages):
                     yield event
                 return
+
+            if len(tool_calls) > 1:
+                logger.warning(
+                    "multiple tool calls; only first executed",
+                    extra={"conversation_id": conversation_id},
+                )
 
             first = normalize_tool_call(tool_calls[0])
             name = first["name"]
