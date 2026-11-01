@@ -43,22 +43,11 @@
     return timeFormatter.format(new Date());
   }
 
-  function makeConversationId() {
-    if (window.crypto && typeof window.crypto.randomUUID === "function") {
-      return window.crypto.randomUUID();
-    }
-    if (window.crypto && typeof window.crypto.getRandomValues === "function") {
-      const bytes = new Uint8Array(16);
-      window.crypto.getRandomValues(bytes);
-      return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-    }
-    return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
-  }
-
   function updateThreadChip() {
     if (state.conversationId) {
-      threadChip.textContent = `THREAD · ${state.conversationId.slice(-6).toUpperCase()}`;
-      threadChip.title = state.conversationId;
+      const id = String(state.conversationId).toUpperCase();
+      threadChip.textContent = `THREAD · ${id.slice(-6)}`;
+      threadChip.title = id;
       return;
     }
     threadChip.textContent = "NEW THREAD";
@@ -158,6 +147,41 @@
     note.className = "message-note";
     note.textContent = text;
     message.content.append(note);
+    scrollToBottom();
+  }
+
+  const TOOL_LABELS = {
+    query_order: "订单查询",
+    query_product: "商品查询",
+    query_logistics: "物流查询",
+    query_faq: "FAQ 查询",
+    create_ticket: "创建工单",
+  };
+
+  function updateToolBadge(assistant, data) {
+    let trail = assistant.bubble.querySelector(".tool-trail");
+    if (!trail) {
+      trail = document.createElement("div");
+      trail.className = "tool-trail";
+      assistant.bubble.prepend(trail);
+    }
+
+    let badge = trail.querySelector(`[data-tool="${data.name}"]`);
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "tool-badge";
+      badge.dataset.tool = data.name;
+      badge.textContent = data.label || TOOL_LABELS[data.name] || data.name;
+      trail.append(badge);
+    }
+
+    if (data.status === "running") {
+      badge.classList.add("is-running");
+      badge.classList.remove("is-ok", "is-error");
+    } else if (data.status === "done") {
+      badge.classList.remove("is-running");
+      badge.classList.add(data.ok ? "is-ok" : "is-error");
+    }
     scrollToBottom();
   }
 
@@ -319,6 +343,11 @@
           return;
         }
 
+        if (event === "tool") {
+          updateToolBadge(assistant, data);
+          return;
+        }
+
         if (event === "token") {
           if (!received) {
             assistant.article.classList.remove("is-thinking");
@@ -333,6 +362,10 @@
 
         if (event === "done") {
           done = true;
+          if (data.conversation_id) {
+            state.conversationId = data.conversation_id;
+            updateThreadChip();
+          }
           return;
         }
 

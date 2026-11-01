@@ -531,6 +531,58 @@ h1 em {
   letter-spacing: 0.04em;
 }
 
+.tool-trail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.tool-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(241, 235, 223, 0.78);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  letter-spacing: 0.03em;
+}
+
+.tool-badge::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--sun);
+}
+
+.tool-badge.is-running::before {
+  animation: pulse 1.2s ease-out infinite;
+  background: var(--accent);
+}
+
+.tool-badge.is-ok {
+  border-color: rgba(66, 104, 90, 0.4);
+  color: var(--sage);
+}
+
+.tool-badge.is-ok::before {
+  background: var(--sage);
+}
+
+.tool-badge.is-error {
+  border-color: rgba(221, 90, 63, 0.5);
+  color: var(--accent-deep);
+}
+
+.tool-badge.is-error::before {
+  background: var(--accent);
+}
+
 .thinking-dots {
   display: inline-flex;
   align-items: center;
