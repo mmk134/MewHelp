@@ -109,6 +109,10 @@ class ToolRegistry:
                     duration_ms=duration_ms,
                 )
             except asyncio.TimeoutError:
+                logger.info(
+                    "tool execution timed out",
+                    extra={"tool": name, "attempt": attempt},
+                )
                 last_error = ("timeout", "工具执行超时")
             except Exception:
                 logger.exception("tool execution failed", extra={"tool": name})
