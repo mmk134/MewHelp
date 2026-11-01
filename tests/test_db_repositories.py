@@ -1,6 +1,6 @@
 from sqlalchemy import select
 
-from app.db.models import Conversation, FAQ, Ticket
+from app.db.models import Conversation, FAQ, Message, Ticket
 from app.db.repositories.conversations import ConversationRepository
 from app.db.repositories.faq import FAQRepository
 from app.db.repositories.tickets import TicketRepository
@@ -51,3 +51,28 @@ async def test_ticket_creation_sets_handoff_status(
         assert stored.ticket_type == "投诉"
         assert refreshed is not None
         assert refreshed.status == "已转人工"
+
+
+async def test_assistant_message_tool_calls_json_roundtrip(
+    test_sessionmaker, clean_db
+) -> None:
+    tool_calls = [
+        {"name": "query_logistics", "args": {"order_id": "1001"}, "id": "call_1"}
+    ]
+    async with test_sessionmaker() as session:
+        conversation = await ConversationRepository(session).create("u1")
+        await session.commit()
+        message = await ConversationRepository(session).append_message(
+            conversation.id,
+            "assistant",
+            None,
+            tool_calls=tool_calls,
+        )
+        await session.commit()
+        message_id = message.id
+
+    async with test_sessionmaker() as session:
+        stored = await session.get(Message, message_id)
+        assert stored is not None
+        assert isinstance(stored.tool_calls, list)
+        assert stored.tool_calls == tool_calls

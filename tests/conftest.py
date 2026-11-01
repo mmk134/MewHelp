@@ -7,6 +7,7 @@ import pytest_asyncio
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessageChunk, BaseMessage
 from sqlalchemy import delete
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 os.environ.setdefault("LLM_BASE_URL", "http://test.local/v1")
@@ -126,12 +127,27 @@ async def test_sessionmaker():
     await engine.dispose()
 
 
+async def _clean_test_tables(session) -> None:
+    await session.execute(delete(Ticket))
+    await session.execute(delete(Message))
+    await session.execute(delete(Conversation))
+    await session.execute(delete(FAQ))
+    await session.commit()
+
+
 @pytest_asyncio.fixture
 async def clean_db(test_sessionmaker):
+    test_url = Settings().test_database_url
+    if not test_url:
+        raise RuntimeError("TEST_DATABASE_URL is not configured; refusing to clean")
+    db_name = make_url(test_url).database or ""
+    if "test" not in db_name:
+        raise RuntimeError(f"refusing to clean non-test database: {db_name!r}")
+
     async with test_sessionmaker() as session:
-        await session.execute(delete(Ticket))
-        await session.execute(delete(Message))
-        await session.execute(delete(Conversation))
-        await session.execute(delete(FAQ))
-        await session.commit()
+        await _clean_test_tables(session)
+
     yield
+
+    async with test_sessionmaker() as session:
+        await _clean_test_tables(session)
