@@ -12,6 +12,8 @@ BASE = {
     "llm_context_tokens": 1000,
     "brand_name": "MewShop",
     "service_channel": "在线客服",
+    "database_url": "mysql+aiomysql://root:test@127.0.0.1:3306/mewhelp_ch02_test?charset=utf8mb4",
+    "test_database_url": "mysql+aiomysql://root:test@127.0.0.1:3306/mewhelp_ch02_test?charset=utf8mb4",
 }
 
 
@@ -36,6 +38,11 @@ def test_context_budget_must_exceed_output_budget() -> None:
 def test_api_key_must_not_be_empty() -> None:
     with pytest.raises(ValidationError):
         make_settings(llm_api_key="")
+
+
+def test_database_url_must_not_be_empty() -> None:
+    with pytest.raises(ValidationError):
+        make_settings(database_url="")
 
 
 def test_api_key_is_masked_in_repr_and_dump() -> None:

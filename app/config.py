@@ -18,6 +18,11 @@ class Settings(BaseSettings):
     llm_temperature: float = Field(default=0.3, ge=0.0, le=2.0)
     llm_max_output_tokens: int = Field(default=1024, gt=0)
     llm_context_tokens: int = Field(default=4000, gt=0)
+    database_url: str = Field(min_length=1)
+    test_database_url: str | None = None
+    tool_timeout_seconds: float = Field(default=5.0, gt=0)
+    tool_max_attempts: int = Field(default=2, ge=1, le=5)
+    demo_user_id: str = Field(default="web-demo", min_length=1)
     brand_name: str = Field(default="MewShop", min_length=1)
     service_channel: str = Field(default="在线客服", min_length=1)
 

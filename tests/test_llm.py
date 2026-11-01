@@ -13,6 +13,8 @@ def make_settings() -> Settings:
         llm_context_tokens=1000,
         brand_name="MewShop",
         service_channel="在线客服",
+        database_url="mysql+aiomysql://root:test@127.0.0.1:3306/mewhelp_ch02_test?charset=utf8mb4",
+        test_database_url="mysql+aiomysql://root:test@127.0.0.1:3306/mewhelp_ch02_test?charset=utf8mb4",
     )
 
 

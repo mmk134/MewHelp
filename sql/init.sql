@@ -1,3 +1,5 @@
+SET NAMES utf8mb4;
+
 -- =============================================================
 -- ch02 · Function Calling 工具链 · 建表 DDL
 -- 本章新建:faq / conversations / messages / tickets 四张表
