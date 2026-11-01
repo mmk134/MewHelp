@@ -15,10 +15,7 @@ class IssueType(str, Enum):
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
-    conversation_id: str | None = Field(
-        default=None,
-        pattern=r"^[A-Za-z0-9_-]{1,64}$",
-    )
+    conversation_id: int | None = Field(default=None, ge=1)
 
 
 class AfterSalesRequest(BaseModel):
