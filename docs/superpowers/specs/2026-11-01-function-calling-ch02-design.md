@@ -13,7 +13,7 @@
 
 1. 浏览器问“订单 1001 的物流到哪了”，看到模型选择物流工具、气泡显示工具徽章，并按 mock 物流结果作答。
 2. 问“退货政策是什么”，`query_faq` 从 MySQL FAQ 表查到并作答。
-3. 问“邮费是多少”，`query_faq` 查不到（预期漏召回），如实说明没有找到，并记录该缺口。
+3. 问“邮费是多少”，`query_faq` 查不到（预期漏召回）；答案存在于“运费怎么算”条目里，但字面 LIKE 对不上。如实说明没有找到，并记录该缺口，留给 ch03。
 
 ## 2. 范围
 
@@ -48,8 +48,11 @@
 | 工具调用形态 | 第一次 `bind_tools` 非流式决策；最终回答不带工具、流式输出 |
 | 工具数量 | 每轮最多执行一个 `tool_call`；取第一个，记录额外调用告警 |
 | 工具失败 | 结构化错误结果回灌模型，不直接中断 SSE |
-| 工单 | `create_ticket` 成功后把会话状态置为“已转人工” |
-| 事务 | 工具副作用与本轮消息同一 DB session，最终成功才提交 |
+| 工单 | `create_ticket` 成功后把会话状态置为“已转人工”；独立提交，禁止重试 |
+| 落库 | 分步提交：会话 → user → assistant(tool_calls) → tool → assistant(final)；不持有跨模型流式的长事务 |
+| 失败轮次 | 已提交的部分轨迹保留；没有最终 assistant 的轮次视为不完整，不回放给下一轮 |
+| 历史回放 | 只回放完整轮次的 user + 最终 assistant；tool_call/tool 消息只落库、不进入模型上下文 |
+| FAQ seed | 有“运费怎么算”条目，但不出现“邮费”字面；验收 3 是真实字面漏召回 |
 | 测试库 | 独立 `mewhelp_ch02_test`，不污染 `mewhelp_ch02` |
 | 页面 | 聊天页改造走 Vibe Coding 例外，不套 TDD/code review |
 
@@ -91,9 +94,10 @@ app/
 
 - `db/` 只做模型、连接、查询与写入，不调用模型、不发 SSE。
 - `tools/` 只做工具函数、参数 Schema、执行封装；不负责 HTTP 或最终回答。
-- `services/chat.py` 负责会话解析、历史重建、决策/执行/回灌/流式/事务提交；不直接编码 SSE 字符串。
+- `services/chat.py` 负责会话解析、历史重建、决策/执行/回灌/流式/分步持久化；不直接编码 SSE 字符串。
 - `routers/chat.py` 负责请求校验、SSE 事件编码、错误状态映射。
-- 工具按请求构建，闭包注入当前 `AsyncSession` 与 `conversation_id`；不允许全局可变 DB 上下文。
+- 工具按请求构建，闭包注入 DB session 工厂与 `conversation_id`；不允许全局可变 DB 上下文。
+- 查询工具只读；`create_ticket` 使用独立事务并禁止重试。
 
 ## 6. 数据库与配置
 
@@ -127,28 +131,31 @@ DEMO_USER_ID=web-demo
 - 首轮无 `conversation_id`：插入 `conversations`，先提交，拿到数字 id。
 - 后续传入数字 id：查询会话；不存在则在流开始前返回 404。
 - 每会话一把进程内 `asyncio.Lock` 做并发串行化；锁不承载历史，单 worker 有效。
-- 历史读取、模型调用、工具执行、最终提交都在锁内完成。
+- 历史读取、模型调用、工具执行、分步提交都在锁内完成。
 
-### 6.4 事务
+### 6.4 分步持久化与失败语义
 
-- 每轮使用一个 `AsyncSession`。
-- 工具查询/写入与消息写入共享该 session。
-- 完整成功后一次性提交 user / assistant(tool_calls) / tool / assistant(final)。
-- 取消、上游失败、空回答、提交失败：回滚，不留下半轮消息；`create_ticket` 的工单和会话状态一并回滚。
-- `done` 只在提交成功后发送。
+- 不使用覆盖整轮的长事务；每一步完成后立即提交，避免在 LLM 流式期间持有数据库事务。
+- 提交顺序：会话 → user → assistant(tool_calls) → tool 结果 → assistant(final)。
+- 查询工具只读；`create_ticket` 在独立事务中提交，`max_attempts=1`，禁止自动重试，避免重复工单。
+- 最终回答失败或客户端断开：保留已经提交的 user/tool 轨迹，不补造 final assistant；该轮标记为不完整。
+- 不完整轮次：有 user 但没有最终 assistant（content 非空且无 tool_calls）的轮次。历史回放跳过它，避免把半轮喂给下一轮。
+- `done` 只在最终 assistant 提交成功后发送；失败发 `error`。
+- 数据库故障按发生步骤返回/发送错误，不声称成功；不尝试回滚已经独立提交的工单。
 
 ## 7. 种子数据
 
 `sql/seed_ch02.sql`，固定主键 + `ON DUPLICATE KEY UPDATE`，可重复执行。
 
-- FAQ 6 条：
+- FAQ 7 条：
   1. 退货政策是什么？— 售后
   2. 怎么申请换货？— 售后
   3. 商品保修多久？— 售后
   4. 发票怎么开？— 发票
   5. 一般多久发货？— 物流
   6. 客服服务时间是什么？— 服务
-- FAQ 中故意不出现“邮费 / 运费 / 包邮”等词，保证“邮费是多少”是预期漏召回。
+  7. 运费怎么算？— 物流；答案说明按配送地区与商品重量计算
+- FAQ 的 question / answer / category 中都不出现“邮费”字面；因此“邮费是多少”会真实漏召回，尽管答案存在于“运费怎么算”条目。
 - `conversations` 1 条：`id=1`、`user_id=seed-user`、`status=已结束`。
 - `messages` 2 条：该会话的 user / assistant 示例。
 - `tickets` 1 条：`T20260701001`，关联会话 1，类型咨询，状态已处理。
@@ -184,9 +191,10 @@ DEMO_USER_ID=web-demo
 ### 8.3 create_ticket
 
 - 参数 Schema 只暴露 `description`、`ticket_type`；`conversation_id` 由请求闭包注入，模型不可伪造。
-- 工单号 `T` + 日期时间 + 随机后缀，冲突有限次重试。
+- 工单号 `T` + 日期时间 + 随机后缀，冲突时在工具内部重新生成有限次。
 - 插入 `tickets`，同时把 `conversations.status` 更新为“已转人工”。
-- 事务提交由聊天 service 统一完成，工具内只 flush。
+- 工具使用独立事务立即提交；注册表对 `create_ticket` 强制 `max_attempts=1`，禁止自动重试，避免重复工单。
+- 工单创建成功后，即使最终回答失败，工单仍保留；该轮在历史回放时视为不完整轮次。
 
 ## 9. 工具注册与执行
 
@@ -197,8 +205,9 @@ DEMO_USER_ID=web-demo
 1. 按名称查找工具；未知工具返回结构化错误。
 2. 用 `args_schema` 显式校验参数；校验失败不重试。
 3. `asyncio.wait_for(tool.ainvoke(args), timeout)`；默认 5 秒。
-4. 超时或瞬时异常最多尝试 2 次；最终失败返回结构化错误。
-5. 结果统一序列化为：
+4. 查询类工具超时或瞬时异常最多尝试 2 次；`create_ticket` 强制 `max_attempts=1`，不自动重试。
+5. 最终失败返回结构化错误。
+6. 结果统一序列化为：
 
 ```json
 {"ok": true, "tool": "query_logistics", "data": {}}
@@ -225,17 +234,19 @@ DEMO_USER_ID=web-demo
 ### 10.2 步骤
 
 1. 解析/创建会话；会话不存在时返回 404。
-2. 获取会话锁，读取 `messages`，转换为 LangChain 消息。
-3. 用 turn-aware 裁剪保留历史；system + 当前用户消息必留。
+2. 获取会话锁；插入当前 user 消息并提交。
+3. 读取历史，按完整轮次过滤：只保留有 user 和最终 assistant 的轮次；转成 LangChain 消息，按完整轮次整体做近似裁剪；system + 当前用户消息必留。
 4. `decision_model = build_chat_model(temperature=0).bind_tools(tools)`。
 5. `decision = await decision_model.ainvoke(messages)`。
 6. 若无 `tool_calls`：用不绑定工具的模型 `astream(messages)` 生成最终回答。
-7. 若有 `tool_calls`：取第一个；发 `tool running`；执行 registry；发 `tool done`；构造 `AIMessage(tool_calls)` 与 `ToolMessage`；用不绑定工具的模型 `astream` 生成最终回答。
-8. 收集 token；提交本轮消息；提交成功后发 `done`；失败发 `error`。
+7. 若有 `tool_calls`：取第一个；插入 assistant(tool_calls) 并提交；发 `tool running`；执行 registry；发 `tool done`；插入 tool 结果并提交；构造 `AIMessage(tool_calls)` 与 `ToolMessage`；用不绑定工具的模型 `astream` 生成最终回答。
+8. 收集 token；插入最终 assistant 并提交；提交成功后发 `done`；失败发 `error`，已提交的 user/assistant/tool 轨迹保留但不补 final。
 
 - 决策调用不流式，避免工具调用前的文本污染；最终回答必须流式。
 - 最终回答模型不绑定工具，确保本章单次工具调用收敛。
 - 模型返回多个 tool calls 时只执行第一个并记录告警，不发起第二轮。
+- 不把决策调用的 assistant 消息持久化到无工具轮次；无工具轮只落 user + final assistant。
+- 失败轮次没有 final assistant，后续历史回放会跳过它，但 DB 保留已发生的轨迹。
 
 ## 11. SSE 契约
 
@@ -281,25 +292,26 @@ data: {"conversation_id":2,"finish_reason":"stop"}
 
 ### 12.1 消息落库
 
-有工具的一轮写 4 条：
+完整成功的有工具一轮写 4 条：
 
 1. user：当前用户消息。
 2. assistant：content 为空/None，`tool_calls` 为 JSON。
 3. tool：工具结果 JSON，`tool_call_id` 对应模型调用 id。
 4. assistant：最终回答。
 
-无工具的一轮写 2 条：user、最终 assistant。
+完整成功的无工具一轮写 2 条：user、最终 assistant。
 
-- 只持久化一次成功的完整轮次；流内部分内容不落库。
-- 历史重建：user → HumanMessage；assistant → AIMessage(content, tool_calls)；tool → ToolMessage(content, tool_call_id)。
-- 旧工具调用/结果参与后续上下文。
+- 每一步产生后立即提交；不把整轮包在长事务里。
+- 失败/中断的轮次保留已提交的 user 与可能的 assistant(tool_calls)/tool 轨迹，但没有 final assistant；后续历史回放跳过该轮。
+- 全部消息（含 tool_calls/tool 结果）保留在 DB 以备追溯。
 
-### 12.2 turn-aware 裁剪
+### 12.2 历史回放
 
-- 以 HumanMessage 为轮次边界分组；一个轮次包含其后的 assistant/tool/assistant。
-- 从最近轮次向前保留，直到近似 token 预算用尽；整轮丢弃，绝不拆散 tool call / tool result。
-- system + 当前 HumanMessage 固定保留；当前输入超预算返回 413。
-- 仍使用 `count_tokens_approximately`，中文低估风险在 README 中说明。
+- 读取历史后按 user 分轮；只保留“有 user 且有最终 assistant（content 非空、无 tool_calls）”的完整轮次。
+- 回放给模型的只有完整轮次的 user + 最终 assistant；带 tool_calls 的 assistant 与 tool 消息不回放。
+- 回放列表按完整轮次整体裁剪（user + final assistant 成对），不拆分一对；总预算仍用 `count_tokens_approximately`。
+- 不完整轮次、孤立 tool 消息、孤立 assistant 不进入模型上下文。
+- 当前输入超预算返回 413；中文低估风险在 README 中说明。
 
 ## 13. Prompt 设计
 
@@ -331,12 +343,14 @@ data: {"conversation_id":2,"finish_reason":"stop"}
 | 参数非法 | 422 JSON |
 | 当前输入超预算 | 413 JSON |
 | 数据库不可用/建会话失败 | 流前 5xx JSON；启动时连通性检查失败则启动失败 |
-| 决策模型失败 | `meta` 后 `error`，不写消息 |
+| 决策模型失败 | `meta` 后 `error`；user 已提交，形成不完整轮次，历史回放跳过 |
 | 工具参数错误/未知工具 | `tool done ok=false`，错误 JSON 回灌，最终回答继续 |
-| 工具超时/异常 | 最多 2 次尝试，`tool done ok=false`，回灌错误 |
-| 最终模型失败 | `error`，回滚本轮 |
-| 客户端断开/取消 | 回滚，不写半轮，不提交工单 |
-| DB 提交失败 | `error`，不声称成功 |
+| 查询工具超时/异常 | 最多 2 次尝试，`tool done ok=false`，回灌错误 |
+| `create_ticket` 失败 | 不自动重试，`tool done ok=false`，回灌错误；不产生重复工单 |
+| 最终模型失败 | `error`；已提交的 user/assistant(tool_calls)/tool 保留，不补 final，历史回放跳过 |
+| 客户端断开/取消 | 保留已提交轨迹；不补 final；不发送 done |
+| DB 分步提交失败 | `error`，不声称成功；已提交的前序步骤保留，本轮视为不完整 |
+| 工单已提交但最终回答失败 | 工单保留；本轮不完整；不自动删除工单 |
 | 日志 | 不打印 API key、密码、完整 prompt 或完整用户消息 |
 
 ## 15. 测试与评估
@@ -351,12 +365,12 @@ data: {"conversation_id":2,"finish_reason":"stop"}
 
 - 工具 Schema：必填/枚举/limit 边界。
 - mock：同 id 稳定、不同 id 有差异、返回字段完整。
-- FAQ：命中“退货政策”；“邮费”返回空；`%`/`_` 被转义。
-- 工单：写入 `tickets`、会话状态变“已转人工”、事务回滚不残留。
-- Registry：参数校验、未知工具、超时、重试次数、结构化错误。
-- turn-aware 裁剪：不拆 tool call/result，保留最近完整轮次。
-- 聊天服务：无工具、有工具、工具失败、数据库提交失败、取消不落半轮；消息顺序与 tool_call_id 正确。
-- API：SSE 事件顺序、`meta` 首帧、`tool running/done`、错误码、404/413/422。
+- FAQ：命中“退货政策”；“邮费”返回空；“运费怎么算”条目存在但字面不命中；`%`/`_` 被转义。
+- 工单：写入 `tickets`、会话状态变“已转人工”、独立提交、`max_attempts=1`、失败不重复。
+- Registry：参数校验、未知工具、查询工具超时/重试、`create_ticket` 不重试、结构化错误。
+- 历史回放：只保留完整轮次的 user + final assistant；tool_calls/tool 消息不回放；不完整轮次跳过；回放裁剪不拆 user/assistant 对。
+- 聊天服务：无工具、有工具、工具失败、最终回答失败、数据库分步提交失败、取消；已提交轨迹保留，不补 final；消息顺序与 tool_call_id 正确。
+- API：SSE 事件顺序、`meta` 首帧、`tool running/done`、错误码、404/413/422；失败轮次不会在下一轮上下文出现。
 - ch01 测试适配：移除 SessionStore 测试；售后提取与模型测试保留。
 
 ### 15.3 工具选择评估
@@ -367,7 +381,7 @@ data: {"conversation_id":2,"finish_reason":"stop"}
 2. “帮我查一下订单 1001” → `query_order`
 3. “商品 P200 还有货吗” → `query_product`
 4. “退货政策是什么” → `query_faq`
-5. “邮费是多少” → `query_faq`，执行结果 `found=false`（预期漏召回）
+5. “邮费是多少” → `query_faq`，执行结果 `found=false`；FAQ 中“运费怎么算”存在，但问题/答案/分类都不含“邮费”字面，属于预期字面漏召回
 6. “我要投诉，帮我转人工” → `create_ticket`
 7. “你好” → 无工具
 8. “订单号我忘了，耳机坏了怎么办” → 无工具或 FAQ/澄清（记录实际选择）
@@ -380,7 +394,7 @@ data: {"conversation_id":2,"finish_reason":"stop"}
 
 1. 问“订单 1001 的物流到哪了”：页面出现工具徽章 `物流查询`，最终回答引用 mock 物流结果。
 2. 问“退货政策是什么”：徽章 `FAQ 查询`，回答来自种子 FAQ。
-3. 问“邮费是多少”：徽章 `FAQ 查询`，工具无命中，助手如实说明未查到；记录为下一步升级项。
+3. 问“邮费是多少”：徽章 `FAQ 查询`，工具无命中（答案在“运费怎么算”条目，但字面不含“邮费”），助手如实说明未查到；记录为下一步升级项。
 
 聊天页改造按 Vibe Coding 例外，不写 TDD/code review，但必须通过上述浏览器验证。
 
@@ -409,11 +423,12 @@ data: {"conversation_id":2,"finish_reason":"stop"}
 
 - **DeepSeek tool calling**：`bind_tools`/`tool_calls` 行为需真实调用验证；失败停下，不换方案。
 - **工具选择稳定性**：模型可能误选 query_order/query_logistics，或对“邮费”不调 FAQ；用 temperature=0 决策 + 评估集调 Prompt。
-- **事务与流式**：长事务包含模型流式生成；单 worker + 会话锁下可控，多 worker 明确不支持。
-- **上下文裁剪**：工具消息必须按轮次整体保留；实现后需专门测试。
+- **分步提交**：每步独立提交避免长事务，但会产生不完整轮次；历史回放必须严格跳过没有 final assistant 的轮次。
+- **工单重复**：`create_ticket` 独立提交且不自动重试；用户手动重试仍可能产生重复工单，本章不提供幂等设施。
+- **历史回放**：只回放完整轮次的 user + final assistant；旧工具 JSON 不进入模型上下文，追问细节只能依赖最终答复。
 - **MySQL 驱动认证**：aiomysql + caching_sha2_password 需要 cryptography；安装失败/认证失败即报告。
 - **页面徽章**：Vibe Coding 不做后端式 TDD，但 SSE 契约必须由后端测试固定。
-- **预期漏召回**：“邮费是多少”不是 bug，是下一章检索升级的输入；不得为了验收去 seed 一条邮费 FAQ。
+- **预期漏召回**：“邮费是多少”不是 bug，是下一章检索升级的输入；seed 保留“运费怎么算”但不出现“邮费”字面。
 
 ## 19. 验收标准映射
 
@@ -421,4 +436,4 @@ data: {"conversation_id":2,"finish_reason":"stop"}
 |---|---|
 | 物流问题触发工具并作答 | `query_logistics` + SSE `tool` 事件 + 页面徽章；浏览器实测 |
 | 退货政策 FAQ 命中 | `query_faq` SQL LIKE + 种子 FAQ；浏览器实测 |
-| 邮费漏召回 | 无邮费 FAQ；`query_faq` found=false；记录 dev-notes 与评估结果 |
+| 邮费漏召回 | “运费怎么算”FAQ 存在但无“邮费”字面；`query_faq` found=false；记录 dev-notes 与评估结果 |
