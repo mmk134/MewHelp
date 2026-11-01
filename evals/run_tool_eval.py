@@ -5,7 +5,7 @@ from pathlib import Path
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.config import get_settings
-from app.db.engine import get_sessionmaker
+from app.db.engine import dispose_engine, get_sessionmaker
 from app.llm import build_chat_model
 from app.prompts import render_agent_system_prompt
 from app.tools.registry import build_default_registry
@@ -31,35 +31,58 @@ async def evaluate() -> int:
     )
     cases = load_cases()
     correct = 0
+    faq_miss_held = False
 
-    for case in cases:
-        response = await model.ainvoke(
-            [
-                SystemMessage(content=system_prompt),
-                HumanMessage(content=case["message"]),
-            ]
-        )
-        calls = list(getattr(response, "tool_calls", []) or [])
-        selected = calls[0]["name"] if calls else None
-        expected = case["expected_tool"]
-        ok = selected == expected
-        correct += int(ok)
-        print(
-            f"[{'OK' if ok else 'DIFF'}] {case['id']}: "
-            f"selected={selected} expected={expected} "
-            f"args={calls[0]['args'] if calls else None}"
-        )
+    try:
+        for case in cases:
+            response = await model.ainvoke(
+                [
+                    SystemMessage(content=system_prompt),
+                    HumanMessage(content=case["message"]),
+                ]
+            )
+            calls = list(getattr(response, "tool_calls", []) or [])
+            selected = calls[0]["name"] if calls else None
+            expected = case["expected_tool"]
+            ok = selected == expected
+            correct += int(ok)
+            print(
+                f"[{'OK' if ok else 'DIFF'}] {case['id']}: "
+                f"selected={selected} expected={expected} "
+                f"args={calls[0]['args'] if calls else None}"
+            )
 
-        if selected == "query_faq" and calls:
-            result = await registry.execute(calls[0])
-            print(f"  faq_result={result.to_dict()}")
+            if selected == "query_faq" and calls:
+                result = await registry.execute(calls[0])
+                print(f"  faq_result={result.to_dict()}")
+                if case["id"] == "faq_shipping_fee_miss":
+                    held = (
+                        result.ok is True
+                        and isinstance(result.data, dict)
+                        and result.data.get("found") is False
+                    )
+                    faq_miss_held = held
+                    if not held:
+                        print(
+                            "  [MISS-FAIL] faq_shipping_fee_miss requires "
+                            f"ok=true found=false; got ok={result.ok} "
+                            f"data={result.data}"
+                        )
+            elif case["id"] == "faq_shipping_fee_miss":
+                print(
+                    "  [MISS-FAIL] faq_shipping_fee_miss must select "
+                    f"query_faq; got selected={selected}"
+                )
 
-    total = len(cases)
-    print("\n=== tool-selection eval ===")
-    print(f"total={total} correct={correct} accuracy={correct / total:.1%}")
-    passed = correct / total >= 0.9
-    print(f"gate={'PASS' if passed else 'FAIL'}")
-    return 0 if passed else 1
+        total = len(cases)
+        print("\n=== tool-selection eval ===")
+        print(f"total={total} correct={correct} accuracy={correct / total:.1%}")
+        print(f"faq_miss_held={faq_miss_held}")
+        passed = (correct / total >= 0.9) and faq_miss_held
+        print(f"gate={'PASS' if passed else 'FAIL'}")
+        return 0 if passed else 1
+    finally:
+        await dispose_engine()
 
 
 if __name__ == "__main__":
