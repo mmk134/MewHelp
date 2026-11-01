@@ -10,7 +10,7 @@ from app.context import ContextBudgetError, build_agent_messages
 from app.db.models import Message
 from app.db.repositories.conversations import ConversationRepository
 from app.prompts import render_agent_system_prompt
-from app.tools.registry import ToolRegistry, build_default_registry
+from app.tools.registry import ToolExecutionResult, ToolRegistry, build_default_registry
 
 logger = logging.getLogger(__name__)
 
@@ -114,10 +114,24 @@ class ChatService:
     ) -> AsyncIterator[dict[str, Any]]:
         lock = await self.locks.lock_for(conversation_id)
         async with lock:
-            async with self.session_factory() as session:
-                rows = await ConversationRepository(session).list_messages(
-                    conversation_id
+            try:
+                async with self.session_factory() as session:
+                    rows = await ConversationRepository(session).list_messages(
+                        conversation_id
+                    )
+            except Exception:
+                logger.exception(
+                    "failed to load conversation history",
+                    extra={"conversation_id": conversation_id},
                 )
+                yield {
+                    "event": "error",
+                    "data": {
+                        "code": "database_error",
+                        "message": "历史读取失败，请稍后重试",
+                    },
+                }
+                return
             history = replayable_history(rows)
 
             try:
@@ -158,9 +172,23 @@ class ChatService:
                 }
                 return
 
-            registry: ToolRegistry = self.tool_registry_factory(
-                self.session_factory, conversation_id, self.settings
-            )
+            try:
+                registry: ToolRegistry = self.tool_registry_factory(
+                    self.session_factory, conversation_id, self.settings
+                )
+            except Exception:
+                logger.exception(
+                    "failed to build tool registry",
+                    extra={"conversation_id": conversation_id},
+                )
+                yield {
+                    "event": "error",
+                    "data": {
+                        "code": "database_error",
+                        "message": "工具初始化失败，请稍后重试",
+                    },
+                }
+                return
 
             try:
                 decision = await self.decision_model.bind_tools(
@@ -199,7 +227,7 @@ class ChatService:
                         conversation_id,
                         "assistant",
                         decision.content or None,
-                        tool_calls=decision.tool_calls,
+                        tool_calls=[first],
                     )
                     await session.commit()
             except Exception:
@@ -223,14 +251,28 @@ class ChatService:
                 },
             }
 
-            result = await registry.execute(first)
+            try:
+                result = await registry.execute(first)
+            except Exception:
+                logger.exception(
+                    "tool execution unexpectedly failed",
+                    extra={"conversation_id": conversation_id, "tool": name},
+                )
+                result = ToolExecutionResult(
+                    ok=False,
+                    tool=name,
+                    error={"type": "execution", "message": "工具执行失败"},
+                    attempts=1,
+                    duration_ms=0,
+                )
 
             yield {
                 "event": "tool",
                 "data": {
                     "status": "done",
+                    "name": name,
+                    "label": label,
                     "ok": result.ok,
-                    "tool": result.tool,
                     "duration_ms": result.duration_ms,
                 },
             }

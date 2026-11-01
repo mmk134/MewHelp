@@ -2,6 +2,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 from sqlalchemy import select
 
 from app.db.models import Message
+from app.db.repositories.conversations import ConversationRepository
 from app.services.chat import ChatService, ConversationLocks, ConversationNotFound
 from app.tools.registry import ToolExecutionResult
 
@@ -26,6 +27,14 @@ class FakeDecisionModel:
         self.bound = tools
         self.bound_model = FakeBoundDecision(self.decision)
         return self.bound_model
+
+
+class FakeRaisingDecisionModel:
+    def bind_tools(self, tools):
+        return self
+
+    async def ainvoke(self, messages):
+        raise RuntimeError("model down")
 
 
 class FakeFinalModel:
@@ -123,7 +132,9 @@ async def test_tool_turn_persists_full_trace_and_events(
     async with test_sessionmaker() as session:
         rows = list(await session.scalars(select(Message).order_by(Message.id)))
     assert [r.role for r in rows] == ["user", "assistant", "tool", "assistant"]
-    assert rows[1].tool_calls == decision.decision.tool_calls
+    assert rows[1].tool_calls == [
+        {"name": "query_logistics", "args": {"order_id": "1001"}, "id": "call_1"}
+    ]
     assert rows[2].tool_call_id == "call_1"
 
 
@@ -215,3 +226,101 @@ async def test_open_conversation_missing_raises(
         pass
     else:
         raise AssertionError("expected ConversationNotFound")
+
+
+async def test_history_read_failure_yields_error(
+    test_sessionmaker, clean_db, settings, monkeypatch
+) -> None:
+    async def _boom(self, conversation_id):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(ConversationRepository, "list_messages", _boom)
+
+    service = ChatService(
+        session_factory=test_sessionmaker,
+        decision_model=FakeDecisionModel(AIMessage(content="", tool_calls=[])),
+        final_model=FakeFinalModel(["x"]),
+        settings=settings,
+        locks=ConversationLocks(),
+        tool_registry_factory=lambda sf, cid, active_settings: FakeRegistry(
+            ToolExecutionResult(ok=True, tool="x")
+        ),
+    )
+    conversation_id = await service.open_conversation(None)
+    events = await collect_events(service, conversation_id, "你好")
+
+    assert [e["event"] for e in events] == ["error"]
+    assert events[0]["data"]["code"] == "database_error"
+    assert events[0]["data"]["message"] == "历史读取失败，请稍后重试"
+
+
+async def test_decision_model_error_yields_upstream_error(
+    test_sessionmaker, clean_db, settings
+) -> None:
+    service = ChatService(
+        session_factory=test_sessionmaker,
+        decision_model=FakeRaisingDecisionModel(),
+        final_model=FakeFinalModel(["x"]),
+        settings=settings,
+        locks=ConversationLocks(),
+        tool_registry_factory=lambda sf, cid, active_settings: FakeRegistry(
+            ToolExecutionResult(ok=True, tool="x")
+        ),
+    )
+    conversation_id = await service.open_conversation(None)
+    events = await collect_events(service, conversation_id, "你好")
+
+    assert [e["event"] for e in events] == ["error"]
+    assert events[0]["data"]["code"] == "upstream_error"
+
+
+async def test_final_empty_response_yields_empty_response(
+    test_sessionmaker, clean_db, settings
+) -> None:
+    service = make_service(
+        test_sessionmaker,
+        settings,
+        FakeDecisionModel(AIMessage(content="", tool_calls=[])),
+        FakeFinalModel([]),
+        FakeRegistry(ToolExecutionResult(ok=True, tool="x")),
+    )
+    conversation_id = await service.open_conversation(None)
+    events = await collect_events(service, conversation_id, "你好")
+
+    assert [e["event"] for e in events] == ["error"]
+    assert events[0]["data"]["code"] == "empty_response"
+
+
+async def test_final_persist_failure_yields_database_error(
+    test_sessionmaker, clean_db, settings, monkeypatch
+) -> None:
+    original = ConversationRepository.append_message
+
+    async def _flaky_append(
+        self, conversation_id, role, content, *, tool_calls=None, tool_call_id=None
+    ):
+        if role == "assistant" and tool_calls is None and content:
+            raise RuntimeError("db down")
+        return await original(
+            self,
+            conversation_id,
+            role,
+            content,
+            tool_calls=tool_calls,
+            tool_call_id=tool_call_id,
+        )
+
+    monkeypatch.setattr(ConversationRepository, "append_message", _flaky_append)
+
+    service = make_service(
+        test_sessionmaker,
+        settings,
+        FakeDecisionModel(AIMessage(content="", tool_calls=[])),
+        FakeFinalModel(["回复"]),
+        FakeRegistry(ToolExecutionResult(ok=True, tool="x")),
+    )
+    conversation_id = await service.open_conversation(None)
+    events = await collect_events(service, conversation_id, "你好")
+
+    assert [e["event"] for e in events] == ["token", "error"]
+    assert events[-1]["data"]["code"] == "database_error"
