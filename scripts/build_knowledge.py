@@ -14,7 +14,9 @@ Flow (spec 8.2 / 12.4):
    the pending queue.
 
 The process owns one Milvus Lite store: it is opened once, ensured/recreated
-once, and closed in ``finally`` so the data-directory lock is always released.
+once, and closed in ``finally`` so the client is not left open when the process
+exits (the Milvus Lite data-directory lock itself is held until process exit in
+this build, so ``close()`` does not release it).
 A failure exits non-zero and leaves unfinished rows at ``pending`` so a rerun
 (or ``--only-pending``) completes them.
 """

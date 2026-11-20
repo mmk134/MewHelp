@@ -351,9 +351,7 @@ async def test_failed_build_is_not_cached(monkeypatch, settings):
     assert service.closed is True
 
 
-async def test_reset_closes_cached_service_and_releases_milvus_lock(
-    settings, tmp_path
-):
+async def test_reset_closes_cached_service_clients(settings, tmp_path):
     milvus_uri = str(tmp_path / "locked.db")
     service_settings = settings.model_copy(
         update={"knowledge_milvus_uri": milvus_uri}

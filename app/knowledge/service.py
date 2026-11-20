@@ -44,11 +44,15 @@ class KnowledgeService:
         self.retriever = retriever
 
     async def aclose(self) -> None:
-        """Close the HTTP client and the Milvus store (both owned by the service).
+        """Close the HTTP client and the Milvus client (both owned by the service).
 
         The store is closed even when the embedder close fails, so the Milvus
-        Lite data-directory lock is always released; the embedder error still
-        propagates after the store is closed.
+        client is not left in use before the embedder error propagates.
+
+        Closing the client does **not** release the Milvus Lite data-directory
+        lock: in this milvus-lite/pymilvus build the lock is held by the process
+        until it exits (see ``app/knowledge/milvus_store.py``), so callers that
+        need the data directory back must exit the process.
         """
         try:
             await self.embedder.aclose()
@@ -145,10 +149,12 @@ def get_knowledge_service(settings: Settings) -> KnowledgeService:
 async def reset_knowledge_service() -> None:
     """Close every cached service, then forget them all.
 
-    Closing releases the Milvus Lite data-directory lock and the embedder's HTTP
-    client.  A failure for one service is logged (with secret-bearing settings
-    masked) and must not keep the other services open, so the loop continues; the
-    cache is cleared either way.
+    Closing releases the embedder's HTTP client and closes the Milvus client; it
+    does **not** release the Milvus Lite data-directory lock, which this build
+    holds until process exit (see :meth:`KnowledgeService.aclose`).  A failure for
+    one service is logged (with secret-bearing settings masked) and must not keep
+    the other services open, so the loop continues; the cache is cleared either
+    way.
     """
     cached = list(_services.items())
     _services.clear()
