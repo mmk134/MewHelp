@@ -92,18 +92,30 @@ async def fetch_rows(session_factory) -> list[KnowledgeChunk]:
         )
 
 
-def milvus_content_types(data_dir: Path) -> dict[int, str]:
-    """Read ``content_type`` back from the real Milvus collection."""
+def milvus_rows(data_dir: Path, *fields: str) -> list[dict]:
+    """Query the real Milvus collection for ``chunk_id`` plus ``fields``."""
     client = MilvusClient(uri=str(data_dir))
     try:
-        rows = client.query(
+        return client.query(
             COLLECTION,
             filter="chunk_id >= 0",
-            output_fields=["chunk_id", "content_type"],
+            output_fields=["chunk_id", *fields],
         )
     finally:
         client.close()
-    return {int(row["chunk_id"]): row["content_type"] for row in rows}
+
+
+def milvus_content_types(data_dir: Path) -> dict[int, str]:
+    """Read ``content_type`` back from the real Milvus collection."""
+    return {
+        int(row["chunk_id"]): row["content_type"]
+        for row in milvus_rows(data_dir, "content_type")
+    }
+
+
+def milvus_chunk_ids(data_dir: Path) -> set[int]:
+    """Read the primary-key-derived ``chunk_id``s back from Milvus."""
+    return {int(row["chunk_id"]) for row in milvus_rows(data_dir)}
 
 
 async def test_records_go_pending_then_done(test_sessionmaker, clean_db, store):
@@ -174,7 +186,7 @@ async def test_crash_leaves_pending_and_rerun_fills_gap(
 
 
 async def test_prune_deletes_stale_rows_and_vectors(
-    test_sessionmaker, clean_db, store
+    test_sessionmaker, clean_db, store, tmp_path
 ):
     first = make_record(questions="a")
     second = make_record(questions="b")
@@ -200,10 +212,13 @@ async def test_prune_deletes_stale_rows_and_vectors(
     assert [row.id for row in rows] == [keep_id]
     assert stale_id not in [row.id for row in rows]
     assert store.count() == 1
+    # Which vector survived matters, not just how many: the stale row's vector
+    # must be gone and the kept row's vector must still be there.
+    assert milvus_chunk_ids(tmp_path / "kb.db") == {keep_id}
 
 
 async def test_prune_is_scoped_to_each_source_root(
-    test_sessionmaker, clean_db, store
+    test_sessionmaker, clean_db, store, tmp_path
 ):
     returns_records = [
         make_record(questions="a1"),
@@ -219,6 +234,9 @@ async def test_prune_is_scoped_to_each_source_root(
         store=store,
     )
     assert store.count() == 3
+    ids_by_question = {
+        row.questions: row.id for row in await fetch_rows(test_sessionmaker)
+    }
 
     report = await ingest_records(
         [returns_records[0], shipping_records[0]],
@@ -230,7 +248,12 @@ async def test_prune_is_scoped_to_each_source_root(
     assert report.pruned == 1
     rows = await fetch_rows(test_sessionmaker)
     assert [row.questions for row in rows] == ["a1", "b1"]
+    assert ids_by_question["a2"] not in [row.id for row in rows]
     assert store.count() == 2
+    assert milvus_chunk_ids(tmp_path / "kb.db") == {
+        ids_by_question["a1"],
+        ids_by_question["b1"],
+    }
 
 
 async def test_prune_false_keeps_stale_rows_and_vectors(
@@ -256,6 +279,90 @@ async def test_prune_false_keeps_stale_rows_and_vectors(
     assert report.pruned == 0
     assert len(await fetch_rows(test_sessionmaker)) == 2
     assert store.count() == 2
+
+
+async def test_vector_delete_failure_keeps_rows_for_rerun(
+    test_sessionmaker, clean_db, store, monkeypatch
+):
+    first = make_record(questions="a")
+    second = make_record(questions="b")
+    await ingest_records(
+        [first, second],
+        session_factory=test_sessionmaker,
+        embedder=FakeEmbedder(),
+        store=store,
+    )
+    keep_id, stale_id = [row.id for row in await fetch_rows(test_sessionmaker)]
+
+    def failing_delete(_ids: list[str]) -> None:
+        raise RuntimeError("milvus unavailable")
+
+    monkeypatch.setattr(store, "delete_ids", failing_delete)
+    with pytest.raises(RuntimeError, match="milvus unavailable"):
+        await ingest_records(
+            [first],
+            session_factory=test_sessionmaker,
+            embedder=FakeEmbedder(),
+            store=store,
+        )
+
+    # Vectors are deleted before the rows, so a Milvus failure must leave both
+    # rows in MySQL: the next run can still find the stale row and retry.
+    assert [row.id for row in await fetch_rows(test_sessionmaker)] == [
+        keep_id,
+        stale_id,
+    ]
+    assert store.count() == 2
+
+    monkeypatch.undo()
+    report = await ingest_records(
+        [first],
+        session_factory=test_sessionmaker,
+        embedder=FakeEmbedder(),
+        store=store,
+    )
+    assert report.pruned == 1
+    assert [row.id for row in await fetch_rows(test_sessionmaker)] == [keep_id]
+    assert store.count() == 1
+
+
+async def test_prune_pending_row_whose_vector_never_landed(
+    test_sessionmaker, clean_db, store, tmp_path
+):
+    first = make_record(questions="a")
+    second = make_record(questions="b")
+    with pytest.raises(InjectedCrash):
+        await ingest_records(
+            [first, second],
+            session_factory=test_sessionmaker,
+            embedder=FakeEmbedder(),
+            store=store,
+            batch_size=1,
+            crash_after=1,
+        )
+    rows = await fetch_rows(test_sessionmaker)
+    keep_id, stale_id = rows[0].id, rows[1].id
+    assert (rows[0].vectorize_status, rows[1].vectorize_status) == (
+        "done",
+        "pending",
+    )
+    assert rows[1].vector_id is None
+    assert store.count() == 1
+
+    # Deleting the vector of a pending row that never got one must be a no-op,
+    # not an error (crash -> rebuild path).
+    report = await ingest_records(
+        [first],
+        session_factory=test_sessionmaker,
+        embedder=FakeEmbedder(),
+        store=store,
+        batch_size=1,
+    )
+
+    assert report.pruned == 1
+    assert [row.id for row in await fetch_rows(test_sessionmaker)] == [keep_id]
+    assert milvus_chunk_ids(tmp_path / "kb.db") == {keep_id}
+    assert store.count() == 1
 
 
 async def test_embed_pending_skips_done_rows(test_sessionmaker, clean_db, store):

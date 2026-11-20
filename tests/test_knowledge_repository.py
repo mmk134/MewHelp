@@ -6,6 +6,8 @@ and ``clean_db`` fixtures; every assertion reads persisted state, never a mock.
 
 from dataclasses import replace
 
+import pytest
+
 from app.db.models import KnowledgeChunk
 from app.knowledge.models import KnowledgeRecord
 from app.knowledge.repository import (
@@ -237,6 +239,69 @@ async def test_prune_clears_pointer_to_deleted_row(
     async with test_sessionmaker() as session:
         survivor = (await KnowledgeChunkRepository(session).by_ids([rows[0].id]))[0]
         assert survivor.next_chunk_id is None
+
+
+async def test_stale_returns_rows_without_deleting_them(
+    test_sessionmaker, clean_db
+) -> None:
+    async with test_sessionmaker() as session:
+        repo = KnowledgeChunkRepository(session)
+        rows, _ = await repo.upsert_many(
+            [make_record(questions="a"), make_record(questions="b")]
+        )
+        stale = await repo.stale("退货退款政策", {key_of(rows[0])})
+        assert [row.id for row in stale] == [rows[1].id]
+        assert [row.id for row in await repo.by_ids([rows[0].id, rows[1].id])] == [
+            rows[0].id,
+            rows[1].id,
+        ]
+
+    # A fresh session proves nothing was deleted by the read-only call.
+    async with test_sessionmaker() as session:
+        stored = await KnowledgeChunkRepository(session).by_ids(
+            [rows[0].id, rows[1].id]
+        )
+        assert [row.id for row in stored] == [rows[0].id, rows[1].id]
+
+
+async def test_delete_rows_only_deletes_given_ids(
+    test_sessionmaker, clean_db
+) -> None:
+    async with test_sessionmaker() as session:
+        repo = KnowledgeChunkRepository(session)
+        rows, _ = await repo.upsert_many(
+            [
+                make_record(questions="a"),
+                make_record(questions="b"),
+                make_record(questions="c"),
+            ]
+        )
+        # Unknown ids are ignored by the count and by the WHERE clause.
+        deleted = await repo.delete_rows([rows[0].id, rows[2].id, 10**6])
+        assert deleted == 2
+        assert [row.id for row in await repo.by_ids([row.id for row in rows])] == [
+            rows[1].id
+        ]
+        assert await repo.delete_rows([]) == 0
+
+    async with test_sessionmaker() as session:
+        assert [
+            row.id
+            for row in await KnowledgeChunkRepository(session).by_ids(
+                [row.id for row in rows]
+            )
+        ] == [rows[1].id]
+
+
+async def test_stale_and_prune_reject_empty_source_root(
+    test_sessionmaker, clean_db
+) -> None:
+    async with test_sessionmaker() as session:
+        repo = KnowledgeChunkRepository(session)
+        with pytest.raises(ValueError):
+            await repo.stale("", set())
+        with pytest.raises(ValueError):
+            await repo.prune("", set())
 
 
 async def test_counts_and_reset_all_pending(test_sessionmaker, clean_db) -> None:

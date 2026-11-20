@@ -15,6 +15,13 @@ therefore leaves the unfinished rows at ``pending`` and a rerun re-embeds them.
 Milvus ``upsert`` is idempotent on ``str(chunk_id)``, so a vector that already
 landed is simply overwritten -- no duplicate vectors can appear.
 
+Pruning is for **full-source rebuilds only**: the keep set is every natural key
+that source produced this run, so a producer contributing an increment must pass
+``prune=False`` or it would delete the rows an earlier run added to the same
+source.  Chat mining is exactly that case -- all mined pairs share
+``source_root="历史对话挖掘"`` -- so ``mine()`` calls
+``ingest_records(..., prune=False)``.
+
 ``InjectedCrash`` exists purely so tests (and the CLI demo) can kill a build at a
 deterministic point: ``crash_after=N`` interrupts right after N batches of the
 embedding loop completed.
@@ -73,11 +80,11 @@ async def ingest_records(
     single source and a rebuild can never chain blocks from two documents.
 
     With ``prune`` the natural keys of that source's records are the keep set:
-    rows of the same source that this run no longer produces are deleted from
-    MySQL and their Milvus ids are dropped too.  The Milvus delete happens after
-    the row commit because the repository hands back the deleted rows; a crash
-    in between leaves only an unreachable vector, never a ``done`` row without a
-    vector.
+    rows of the same source that this run no longer produces are deleted.  This
+    is a full-source rebuild operation -- an incremental producer (chat mining)
+    must pass ``prune=False``.  The stale rows' vectors are deleted **before**
+    their rows (spec 8.2): if the Milvus delete fails, the rows are still there,
+    so the next run finds the same stale set and retries the deletion.
 
     The caller owns the store lifecycle: it must have called ``ensure_collection``
     before this function and remains responsible for ``close``.
@@ -92,18 +99,25 @@ async def ingest_records(
             rows, new_count = await repo.upsert_many(source_records)
             created += new_count
             updated += len(rows) - new_count
-            deleted: list[KnowledgeChunk] = []
+            stale_ids: list[int] = []
             if prune:
                 keep_keys = {
                     (record.content_type, record.section_path, record.questions)
                     for record in source_records
                 }
-                deleted = await repo.prune(source_root, keep_keys)
-        if deleted:
-            await asyncio.to_thread(
-                store.delete_ids, [str(row.id) for row in deleted]
-            )
-            pruned += len(deleted)
+                stale_rows = await repo.stale(source_root, keep_keys)
+                # Copy the ids before the session closes; the ORM rows are
+                # detached afterwards.
+                stale_ids = [row.id for row in stale_rows]
+        if not stale_ids:
+            continue
+        # Vectors first (spec 8.2): a crash or Milvus error here leaves the rows
+        # intact, so a rerun can still find and prune them.
+        await asyncio.to_thread(
+            store.delete_ids, [str(row_id) for row_id in stale_ids]
+        )
+        async with session_factory() as session:
+            pruned += await KnowledgeChunkRepository(session).delete_rows(stale_ids)
 
     embedded = await embed_pending(
         session_factory=session_factory,
@@ -139,6 +153,10 @@ async def embed_pending(
     into Milvus and only then marked ``done`` in MySQL.  ``crash_after=N`` raises
     :class:`InjectedCrash` right before batch ``N + 1`` starts, leaving that
     batch and everything after it pending.
+
+    Progress is saved row by row: ``mark_done`` commits per row (the repository
+    owns transactions), so rows that reached MySQL are never lost by a later
+    interruption.
     """
     embedded = 0
     completed_batches = 0

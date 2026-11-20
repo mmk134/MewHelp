@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import KnowledgeChunk, QAExtractionStaging
@@ -107,27 +107,62 @@ class KnowledgeChunkRepository:
         chunk.vector_id = vector_id
         await self.session.commit()
 
+    async def stale(
+        self, source_root: str, keep_keys: set[tuple[str, str, str]]
+    ) -> list[KnowledgeChunk]:
+        """Return the rows of ``source_root`` whose natural key is not kept.
+
+        Read-only: nothing is deleted and nothing is committed.  This is the
+        first half of "prune by source" and exists so a caller can drop the
+        external data tied to those rows (their Milvus vectors) **before** the
+        rows themselves disappear -- an interruption between the two writes must
+        leave the rows in place so the next run finds the same stale set again.
+
+        The source is anchored on ``section_path LIKE f"{source_root}%"``; ``_``
+        and ``%`` inside a heading are intentionally not escaped.  An empty
+        ``source_root`` raises :class:`ValueError`: its prefix would match the
+        whole table.
+        """
+        if not source_root:
+            raise ValueError("source_root must not be empty")
+        statement = select(KnowledgeChunk).where(
+            KnowledgeChunk.section_path.like(f"{source_root}%")
+        )
+        rows = list(await self.session.scalars(statement))
+        return [
+            row
+            for row in rows
+            if (row.content_type, row.section_path, row.questions) not in keep_keys
+        ]
+
+    async def delete_rows(self, ids: Sequence[int]) -> int:
+        """Delete the rows with those ids and commit; return the deleted count.
+
+        Deleting is the second half of "prune by source"; ids that no longer
+        exist are simply ignored.  The self-referential ``prev``/``next`` FKs are
+        ``ON DELETE SET NULL``, so surviving rows pointing at a deleted row are
+        cleared by MySQL.
+        """
+        if not ids:
+            return 0
+        result = await self.session.execute(
+            delete(KnowledgeChunk).where(KnowledgeChunk.id.in_(ids))
+        )
+        await self.session.commit()
+        return int(result.rowcount or 0)
+
     async def prune(
         self, source_root: str, keep_keys: set[tuple[str, str, str]]
     ) -> list[KnowledgeChunk]:
         """Delete rows of ``source_root`` whose natural key is not in ``keep_keys``.
 
-        Returns the deleted rows so the caller can drop their vectors too.  The
-        source is anchored on ``section_path LIKE f"{source_root}%"``; ``_`` and
-        ``%`` inside a heading are intentionally not escaped.
+        Returns the deleted rows.  Thin wrapper over :meth:`stale` +
+        :meth:`delete_rows` kept for callers that have no external data tied to
+        the rows; a caller that must delete vectors first should use those two
+        methods in that order instead.
         """
-        statement = select(KnowledgeChunk).where(
-            KnowledgeChunk.section_path.like(f"{source_root}%")
-        )
-        rows = list(await self.session.scalars(statement))
-        stale = [
-            row
-            for row in rows
-            if (row.content_type, row.section_path, row.questions) not in keep_keys
-        ]
-        for row in stale:
-            await self.session.delete(row)
-        await self.session.commit()
+        stale = await self.stale(source_root, keep_keys)
+        await self.delete_rows([row.id for row in stale])
         return stale
 
     async def reset_all_pending(self) -> int:
