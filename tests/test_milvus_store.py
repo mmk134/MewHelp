@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from pymilvus import DataType, MilvusClient
 from pymilvus.exceptions import MilvusException
 
 from app.knowledge.milvus_store import (
@@ -49,10 +50,50 @@ def test_ensure_collection_creates_collection_and_is_idempotent(tmp_path):
         store.close()
 
 
+def test_collection_schema_matches_design(tmp_path):
+    data_dir = str(tmp_path / "kb.db")
+    store = KnowledgeVectorStore(uri=data_dir, dimension=DIMENSION)
+    store.ensure_collection()
+    inspector = MilvusClient(uri=data_dir)
+    try:
+        description = inspector.describe_collection("knowledge")
+        fields = description["fields"]
+        assert [field["name"] for field in fields] == [
+            "id",
+            "vector",
+            "chunk_id",
+            "content_type",
+        ]
+        assert description["auto_id"] is False
+
+        id_field = fields[0]
+        assert id_field["type"] == DataType.VARCHAR
+        assert id_field["params"]["max_length"] == 64
+        assert id_field["is_primary"] is True
+
+        vector_field = fields[1]
+        assert vector_field["type"] == DataType.FLOAT_VECTOR
+        assert vector_field["params"]["dim"] == DIMENSION
+
+        chunk_id_field = fields[2]
+        assert chunk_id_field["type"] == DataType.INT64
+
+        content_type_field = fields[3]
+        assert content_type_field["type"] == DataType.VARCHAR
+        assert content_type_field["params"]["max_length"] == 32
+
+        index = inspector.describe_index("knowledge", "vector")
+        assert index["index_type"] == "AUTOINDEX"
+        assert index["metric_type"] == "COSINE"
+    finally:
+        inspector.close()
+        store.close()
+
+
 def test_upsert_same_pk_is_idempotent(tmp_path):
     store = _open_store(tmp_path)
     try:
-        rows = [(1, [1.0, 0.0, 0.0, 0.0])]
+        rows = [(1, "faq", [1.0, 0.0, 0.0, 0.0])]
         store.upsert(rows)
         store.upsert(rows)
         assert store.count() == 1
@@ -63,7 +104,12 @@ def test_upsert_same_pk_is_idempotent(tmp_path):
 def test_search_orders_by_cosine(tmp_path):
     store = _open_store(tmp_path)
     try:
-        store.upsert([(1, [1.0, 0.0, 0.0, 0.0]), (2, [0.0, 1.0, 0.0, 0.0])])
+        store.upsert(
+            [
+                (1, "faq", [1.0, 0.0, 0.0, 0.0]),
+                (2, "policy", [0.0, 1.0, 0.0, 0.0]),
+            ]
+        )
         hits = store.search([0.9, 0.1, 0.0, 0.0], limit=2)
         assert [hit.chunk_id for hit in hits] == [1, 2]
         assert hits[0].distance > hits[1].distance
@@ -75,7 +121,7 @@ def test_dimension_mismatch_on_upsert_raises(tmp_path):
     store = _open_store(tmp_path)
     try:
         with pytest.raises(MilvusException):
-            store.upsert([(1, [1.0, 0.0])])
+            store.upsert([(1, "faq", [1.0, 0.0])])
     finally:
         store.close()
 
@@ -83,7 +129,12 @@ def test_dimension_mismatch_on_upsert_raises(tmp_path):
 def test_delete_ids_removes_rows(tmp_path):
     store = _open_store(tmp_path)
     try:
-        store.upsert([(1, [1.0, 0.0, 0.0, 0.0]), (2, [0.0, 1.0, 0.0, 0.0])])
+        store.upsert(
+            [
+                (1, "faq", [1.0, 0.0, 0.0, 0.0]),
+                (2, "policy", [0.0, 1.0, 0.0, 0.0]),
+            ]
+        )
         store.delete_ids(["1"])
         assert store.count() == 1
         hits = store.search([1.0, 0.0, 0.0, 0.0], limit=2)
@@ -95,11 +146,29 @@ def test_delete_ids_removes_rows(tmp_path):
 def test_recreate_drops_existing_rows(tmp_path):
     store = _open_store(tmp_path)
     try:
-        store.upsert([(1, [1.0, 0.0, 0.0, 0.0])])
+        store.upsert([(1, "faq", [1.0, 0.0, 0.0, 0.0])])
         assert store.count() == 1
         store.recreate()
         assert store.has_collection() is True
         assert store.count() == 0
+    finally:
+        store.close()
+
+
+def test_empty_inputs_are_noops(tmp_path):
+    store = _open_store(tmp_path)
+    try:
+        store.upsert([])
+        store.delete_ids([])
+        assert store.count() == 0
+    finally:
+        store.close()
+
+
+def test_search_on_empty_collection_returns_empty_list(tmp_path):
+    store = _open_store(tmp_path)
+    try:
+        assert store.search([1.0, 0.0, 0.0, 0.0], limit=3) == []
     finally:
         store.close()
 
@@ -118,8 +187,8 @@ def test_existing_collection_with_other_dimension_raises(tmp_path):
 def test_second_process_gets_readable_lock_error(tmp_path):
     data_dir = str(tmp_path / "kb.db")
     first = KnowledgeVectorStore(uri=data_dir, dimension=DIMENSION)
-    first.ensure_collection()
     try:
+        first.ensure_collection()
         script = (
             "from app.knowledge.milvus_store import (\n"
             "    KnowledgeVectorStore,\n"
@@ -146,7 +215,7 @@ def test_reopened_data_dir_is_loaded_and_readable(tmp_path):
         "from app.knowledge.milvus_store import KnowledgeVectorStore\n"
         f"store = KnowledgeVectorStore(uri={data_dir!r}, dimension={DIMENSION})\n"
         "store.ensure_collection()\n"
-        "store.upsert([(7, [1.0, 0.0, 0.0, 0.0])])\n"
+        "store.upsert([(7, 'faq', [1.0, 0.0, 0.0, 0.0])])\n"
         "store.close()\n"
         "print('CREATED')\n"
     )

@@ -27,7 +27,11 @@ class MilvusLiteLockedError(RuntimeError):
 
 
 class MilvusSchemaMismatchError(RuntimeError):
-    """The existing collection schema does not match the configured dimension."""
+    """The existing collection is incompatible with this store.
+
+    Raised when the collection's vector dimension differs from the configured
+    dimension, or when it has no vector field at all.
+    """
 
 
 def _data_dir_locked(uri: str) -> bool:
@@ -104,6 +108,7 @@ class KnowledgeVectorStore:
         )
         schema.add_field("vector", DataType.FLOAT_VECTOR, dim=self.dimension)
         schema.add_field("chunk_id", DataType.INT64)
+        schema.add_field("content_type", DataType.VARCHAR, max_length=32)
         index_params = self._client.prepare_index_params()
         index_params.add_index(
             field_name="vector",
@@ -119,7 +124,7 @@ class KnowledgeVectorStore:
     def has_collection(self) -> bool:
         return self._client.has_collection(self.collection)
 
-    def upsert(self, rows: Sequence[tuple[int, list[float]]]) -> None:
+    def upsert(self, rows: Sequence[tuple[int, str, list[float]]]) -> None:
         if not rows:
             return
         entities = [
@@ -127,8 +132,9 @@ class KnowledgeVectorStore:
                 "id": str(chunk_id),
                 "vector": [float(value) for value in vector],
                 "chunk_id": int(chunk_id),
+                "content_type": content_type,
             }
-            for chunk_id, vector in rows
+            for chunk_id, content_type, vector in rows
         ]
         self._client.upsert(self.collection, entities)
 
