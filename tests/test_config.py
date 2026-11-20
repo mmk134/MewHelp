@@ -1,3 +1,6 @@
+import importlib
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -17,7 +20,7 @@ BASE = {
     "embedding_base_url": "http://embed.local/v1",
     "embedding_model": "BAAI/bge-m3",
     "embedding_api_key": "sk-test",
-    "milvus_uri": "./data/t.db",
+    "knowledge_milvus_uri": "./data/t.db",
 }
 
 
@@ -60,6 +63,7 @@ def test_kb_settings_defaults_and_validation() -> None:
     settings = make_settings()
 
     assert settings.embedding_dimension == 1024
+    assert settings.knowledge_milvus_uri == "./data/t.db"
     assert settings.kb_docs_dir == "./data/kb"
     assert settings.kb_chunk_max_chars == 600
     assert settings.kb_chunk_overlap_chars == 80
@@ -73,3 +77,19 @@ def test_kb_settings_defaults_and_validation() -> None:
         make_settings(embedding_dimension=0)
     with pytest.raises(ValidationError, match="KB_TOP_K"):
         make_settings(kb_top_k=0)
+
+
+def test_pymilvus_import_survives_project_env() -> None:
+    # pymilvus.load_dotenv() reads .env at import; a MILVUS_URI key there made it
+    # parse our local Milvus Lite path as a server URI and raise
+    # ConnectionConfigException, so import must not see that key any more.
+    importlib.import_module("pymilvus")
+    env_file = Path(".env")
+    if not env_file.exists():
+        pytest.skip("no local .env to check")
+    env_keys = {
+        line.split("=", 1)[0].strip()
+        for line in env_file.read_text(encoding="utf-8").splitlines()
+        if "=" in line and not line.lstrip().startswith("#")
+    }
+    assert "MILVUS_URI" not in env_keys

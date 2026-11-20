@@ -97,7 +97,7 @@ def settings() -> Settings:
         embedding_base_url="http://embed.local/v1",
         embedding_model="BAAI/bge-m3",
         embedding_api_key="sk-test",
-        milvus_uri="./data/t.db",
+        knowledge_milvus_uri="./data/t.db",
     )
 
 

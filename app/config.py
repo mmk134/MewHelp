@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     embedding_model: str = Field(min_length=1)
     embedding_api_key: SecretStr = Field(min_length=1)
     embedding_dimension: int = 1024
-    milvus_uri: str = Field(min_length=1)
+    knowledge_milvus_uri: str = Field(min_length=1)
     kb_docs_dir: str = Field(default="./data/kb", min_length=1)
     kb_chunk_max_chars: int = 600
     kb_chunk_overlap_chars: int = 80
