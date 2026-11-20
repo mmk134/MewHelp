@@ -8,11 +8,14 @@ score and the verdict, then the three-gate summary:
     Top-1 >= 0.75 and Top-3 >= 0.90 and every negative case found=false
 
 Afterwards it sweeps ``KB_MIN_SCORE`` over ``[0.20, 0.25, 0.30, 0.35, 0.40,
-0.45]``.  Each case is embedded once and the same raw hits are re-filtered for
-every threshold, so the six rows cost no extra embedding calls.  The suggested
-value is the largest threshold where the positives' Top-1 does not drop and every
-negative is still rejected (spec §12.2); the gate itself is judged on the
-configured ``settings.kb_min_score``, i.e. exactly what production would use.
+0.45, 0.50, 0.55, 0.60]``.  Each case is embedded once and the same raw hits are
+re-filtered for every threshold, so the nine rows cost no extra embedding calls.
+Two candidates are printed: the spec §12.2 rule ("largest threshold where the
+positives' Top-1 does not drop and every negative is still rejected") and the
+margin-optimal value (the sweep point closest to the midpoint between the worst
+negative's Top-1 and the weakest positive's Top-1, which balances the two
+margins).  The gate itself is judged on the configured
+``settings.kb_min_score``, i.e. exactly what production would use.
 
 Exit code 0 when the gate passes, 1 otherwise.
 """
@@ -30,7 +33,7 @@ from app.knowledge.service import KnowledgeService, build_knowledge_service
 
 CASES_PATH = Path(__file__).with_name("kb_cases.jsonl")
 
-THRESHOLDS = [0.20, 0.25, 0.30, 0.35, 0.40, 0.45]
+THRESHOLDS = [0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50, 0.55, 0.60]
 # The sweep needs a little headroom over ``kb_top_k`` so a threshold can be
 # judged on the same ranked list the gate would have seen.
 SWEEP_LIMIT = 5
@@ -103,18 +106,44 @@ async def sweep(
     best_top1 = rows[0][1]
     eligible = [t for t, top1, _top3, rejected in rows
                 if top1 == best_top1 and rejected == len(negatives)]
-    suggested = max(eligible) if eligible else configured
+    spec_max = max(eligible) if eligible else configured
     print(
         f"best_positives_top1={best_top1}/{len(positives)} "
-        f"suggested_KB_MIN_SCORE={suggested:.2f} "
+        f"spec_max_eligible_KB_MIN_SCORE={spec_max:.2f}"
+    )
+
+    weakest_positive, weakest_positive_id = min(
+        (raw[case["id"]][0].score, case["id"])
+        for case in positives
+        if raw[case["id"]]
+    )
+    worst_negative, worst_negative_id = max(
+        (raw[case["id"]][0].score, case["id"])
+        for case in negatives
+        if raw[case["id"]]
+    )
+    midpoint = (worst_negative + weakest_positive) / 2
+    margin_optimal = min(THRESHOLDS, key=lambda value: abs(value - midpoint))
+    print(
+        f"weakest_positive_top1={weakest_positive:.4f} "
+        f"({weakest_positive_id}) "
+        f"positive_margin_at_configured={weakest_positive - configured:+.4f}"
+    )
+    print(
+        f"worst_negative_top1={worst_negative:.4f} ({worst_negative_id}) "
+        f"negative_margin_at_configured={configured - worst_negative:+.4f}"
+    )
+    print(
+        f"margin_midpoint={midpoint:.4f} "
+        f"margin_optimal_KB_MIN_SCORE={margin_optimal:.2f} "
         f"configured_KB_MIN_SCORE={configured:.2f}"
     )
-    if abs(suggested - configured) > 1e-9:
+    if abs(margin_optimal - configured) > 1e-9:
         print(
-            f"NOTE: write KB_MIN_SCORE={suggested:.2f} into .env and .env.example "
-            "as the chosen value."
+            f"NOTE: the gate-balanced value is KB_MIN_SCORE={margin_optimal:.2f} "
+            "(the configured value differs)."
         )
-    return suggested
+    return margin_optimal
 
 
 async def evaluate(service: KnowledgeService) -> int:
