@@ -203,7 +203,7 @@ Commit: `feat: add chapter 3 settings, tables and ORM models`
 - Produces:
   - `@dataclass(frozen=True) VectorHit: chunk_id: int; distance: float`
   - `class KnowledgeVectorStore(uri: str, dimension: int, collection: str = "knowledge")`
-  - `.ensure_collection() -> None`、`.has_collection() -> bool`、`.upsert(rows: Sequence[tuple[int, list[float]]]) -> None`、`.search(vector: list[float], limit: int) -> list[VectorHit]`、`.count() -> int`、`.delete_ids(ids: Sequence[str]) -> None`、`.recreate() -> None`、`.close() -> None`
+  - `.ensure_collection() -> None`、`.has_collection() -> bool`、`.upsert(rows: Sequence[tuple[int, str, list[float]]]) -> None`（元组是 `(chunk_id, content_type, vector)`，与集合的 `content_type VARCHAR(32)` 字段对齐）、`.search(vector: list[float], limit: int) -> list[VectorHit]`、`.count() -> int`、`.delete_ids(ids: Sequence[str]) -> None`、`.recreate() -> None`、`.close() -> None`
   - 全部同步方法：`pymilvus` 的 `MilvusClient` 是同步的，异步调用方用 `asyncio.to_thread` 包。
 
 - [ ] **Step 1: 先跑 API 自检脚本**
@@ -218,8 +218,8 @@ s.add_field('vector', DataType.FLOAT_VECTOR, dim=4)
 s.add_field('chunk_id', DataType.INT64)
 ip = c.prepare_index_params(); ip.add_index(field_name='vector', index_type='AUTOINDEX', metric_type='COSINE')
 c.create_collection('knowledge', schema=s, index_params=ip)
-c.upsert('knowledge', [{'id':'1','vector':[1,0,0,0],'chunk_id':1}])
-c.upsert('knowledge', [{'id':'1','vector':[1,0,0,0],'chunk_id':1}])
+c.upsert('knowledge', [{'id':'1','vector':[1,0,0,0],'chunk_id':1,'content_type':'faq'}])
+c.upsert('knowledge', [{'id':'1','vector':[1,0,0,0],'chunk_id':1,'content_type':'faq'}])
 print('count', c.query('knowledge', filter='chunk_id >= 0', output_fields=['count(*)']))
 print(c.search('knowledge', data=[[1,0,0,0]], limit=3, output_fields=['chunk_id']))
 "
@@ -233,7 +233,7 @@ Expected: 打印 `count` 为 1（同主键 upsert 去重）与命中列表含 `c
 def test_upsert_same_pk_is_idempotent(tmp_path):
     store = KnowledgeVectorStore(str(tmp_path / "kb.db"), dimension=4)
     store.ensure_collection()
-    rows = [(1, [1.0, 0.0, 0.0, 0.0])]
+    rows = [(1, "faq", [1.0, 0.0, 0.0, 0.0])]
     store.upsert(rows); store.upsert(rows)
     assert store.count() == 1
     store.close()
@@ -241,7 +241,7 @@ def test_upsert_same_pk_is_idempotent(tmp_path):
 def test_search_orders_by_cosine(tmp_path):
     store = KnowledgeVectorStore(str(tmp_path / "kb.db"), dimension=4)
     store.ensure_collection()
-    store.upsert([(1, [1.0, 0.0, 0.0, 0.0]), (2, [0.0, 1.0, 0.0, 0.0])])
+    store.upsert([(1, "faq", [1.0, 0.0, 0.0, 0.0]), (2, "policy", [0.0, 1.0, 0.0, 0.0])])
     hits = store.search([0.9, 0.1, 0.0, 0.0], limit=2)
     assert [h.chunk_id for h in hits] == [1, 2]
     assert hits[0].distance > hits[1].distance
@@ -251,7 +251,7 @@ def test_dimension_mismatch_raises(tmp_path):
     store = KnowledgeVectorStore(str(tmp_path / "kb.db"), dimension=4)
     store.ensure_collection()
     with pytest.raises(MilvusException):
-        store.upsert([(1, [1.0, 0.0])])
+        store.upsert([(1, "faq", [1.0, 0.0])])
     store.close()
 
 def test_second_process_gets_readable_lock_error(tmp_path):
@@ -651,7 +651,7 @@ async def test_embed_pending_skips_done_rows(tmp_path, ...):
 
 - [ ] **Step 3: 实现编排**
 
-`ingest_records`：① 按 `source_root` 分组调 `upsert_many`；② `prune` 时算本次自然键集合并删多余行，删掉的 `id` 同步 `store.delete_ids([str(i)])`；③ 调 `embed_pending`。`embed_pending`：循环 `repo.pending(batch_size)` → `embedder.embed([build_embedding_text(...)])` → `store.upsert([(id, vec)])` → `repo.mark_done(id, str(id))`，每批一个事务；`crash_after` 批数用完后抛 `InjectedCrash`（测试与演示专用）。
+`ingest_records`：① 按 `source_root` 分组调 `upsert_many`；② `prune` 时算本次自然键集合并删多余行，删掉的 `id` 同步 `store.delete_ids([str(i)])`；③ 调 `embed_pending`。`embed_pending`：循环 `repo.pending(batch_size)` → `embedder.embed([build_embedding_text(...)])` → `store.upsert([(id, chunk.content_type, vec)])` → `repo.mark_done(id, str(id))`，每批一个事务；`crash_after` 批数用完后抛 `InjectedCrash`（测试与演示专用）。
 
 - [ ] **Step 4: 测试通过并提交**
 
