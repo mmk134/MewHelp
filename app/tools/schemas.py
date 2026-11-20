@@ -16,7 +16,11 @@ class QueryLogisticsInput(BaseModel):
 
 
 class QueryFAQInput(BaseModel):
-    query: str = Field(min_length=1, max_length=128, description="FAQ 关键词，例如 退货政策")
+    query: str = Field(
+        min_length=1,
+        max_length=128,
+        description="用户的问题，用原话描述即可",
+    )
     limit: int = Field(default=3, ge=1, le=5, description="最多返回条数")
 
 

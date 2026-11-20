@@ -3,8 +3,9 @@
 Chat rebuilds the tool registry every turn, so the embedding HTTP client and the
 Milvus Lite store must not be rebuilt per turn: a Milvus Lite store holds an
 exclusive lock on its data directory, and reconnecting per turn would be slow.
-:func:`get_knowledge_service` therefore caches one service per settings identity,
-and :func:`reset_knowledge_service` clears that cache for tests.
+:func:`get_knowledge_service` therefore caches one service per settings identity;
+:func:`reset_knowledge_service` closes and forgets the cached services (tests, or
+a clean shutdown).
 
 The collection is ensured inside :func:`build_knowledge_service`, right after the
 store is constructed: a knowledge base that was never built (no ``knowledge``
@@ -17,6 +18,7 @@ the only blocking part of the online path; it runs once per process, on the firs
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Hashable
 
 from app.config import Settings
@@ -24,6 +26,8 @@ from app.db.engine import get_sessionmaker
 from app.knowledge.embedder import EmbeddingClient, build_embedding_client
 from app.knowledge.milvus_store import KnowledgeVectorStore
 from app.knowledge.retrieval import KnowledgeRetriever
+
+logger = logging.getLogger(__name__)
 
 
 class KnowledgeService:
@@ -40,9 +44,16 @@ class KnowledgeService:
         self.retriever = retriever
 
     async def aclose(self) -> None:
-        """Close the HTTP client and the Milvus store (both owned by the service)."""
-        await self.embedder.aclose()
-        await asyncio.to_thread(self.store.close)
+        """Close the HTTP client and the Milvus store (both owned by the service).
+
+        The store is closed even when the embedder close fails, so the Milvus
+        Lite data-directory lock is always released; the embedder error still
+        propagates after the store is closed.
+        """
+        try:
+            await self.embedder.aclose()
+        finally:
+            await asyncio.to_thread(self.store.close)
 
 
 def build_knowledge_service(settings: Settings) -> KnowledgeService:
@@ -50,27 +61,31 @@ def build_knowledge_service(settings: Settings) -> KnowledgeService:
 
     ``ensure_collection`` is the one eager step: it validates/loads an existing
     collection or creates it, so the service handed out is immediately usable.
-    If it fails, the freshly opened store is closed again before the error
-    propagates, so a retry does not run into a leaked client on the same data
-    directory.
+
+    The embedder client is built only *after* the store is ready.  An
+    ``ensure_collection`` failure (schema mismatch, locked data dir) then has no
+    HTTP client to leak, and any other construction error closes the store before
+    the original error is re-raised.  (Closing an ``AsyncClient`` from this
+    synchronous builder is impossible without a nested event loop, hence the
+    ordering rather than a best-effort close.)
     """
-    embedder = build_embedding_client(settings)
     store = KnowledgeVectorStore(
         uri=settings.knowledge_milvus_uri,
         dimension=settings.embedding_dimension,
     )
     try:
         store.ensure_collection()
+        embedder = build_embedding_client(settings)
+        retriever = KnowledgeRetriever(
+            session_factory=get_sessionmaker(settings),
+            embedder=embedder,
+            store=store,
+            top_k=settings.kb_top_k,
+            min_score=settings.kb_min_score,
+        )
     except Exception:
         store.close()
         raise
-    retriever = KnowledgeRetriever(
-        session_factory=get_sessionmaker(settings),
-        embedder=embedder,
-        store=store,
-        top_k=settings.kb_top_k,
-        min_score=settings.kb_min_score,
-    )
     return KnowledgeService(embedder=embedder, store=store, retriever=retriever)
 
 
@@ -89,6 +104,9 @@ _SERVICE_SETTINGS = (
     "kb_min_score",
 )
 
+# Never write these into a log line, even as part of a cache key.
+_SECRET_SETTINGS = frozenset({"database_url", "embedding_api_key"})
+
 _services: dict[tuple[Hashable, ...], KnowledgeService] = {}
 
 
@@ -100,6 +118,14 @@ def _settings_key(settings: Settings) -> tuple[Hashable, ...]:
             value = value.get_secret_value()
         values.append(value)
     return tuple(values)
+
+
+def _redacted_key(key: tuple[Hashable, ...]) -> dict[str, Hashable | str]:
+    """Return the cache key with secret-bearing settings masked, for logging."""
+    return {
+        name: ("***" if name in _SECRET_SETTINGS else value)
+        for name, value in zip(_SERVICE_SETTINGS, key, strict=True)
+    }
 
 
 def get_knowledge_service(settings: Settings) -> KnowledgeService:
@@ -116,6 +142,22 @@ def get_knowledge_service(settings: Settings) -> KnowledgeService:
     return service
 
 
-def reset_knowledge_service() -> None:
-    """Forget the cached service; tests own closing the old one via ``aclose``."""
+async def reset_knowledge_service() -> None:
+    """Close every cached service, then forget them all.
+
+    Closing releases the Milvus Lite data-directory lock and the embedder's HTTP
+    client.  A failure for one service is logged (with secret-bearing settings
+    masked) and must not keep the other services open, so the loop continues; the
+    cache is cleared either way.
+    """
+    cached = list(_services.items())
     _services.clear()
+    for key, service in cached:
+        try:
+            await service.aclose()
+        except Exception:
+            logger.warning(
+                "failed to close cached knowledge service %s",
+                _redacted_key(key),
+                exc_info=True,
+            )

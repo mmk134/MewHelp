@@ -12,6 +12,8 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
+from pymilvus import MilvusException
 
 from app.config import Settings
 from app.db.engine import dispose_engine
@@ -22,6 +24,7 @@ from app.knowledge.models import KnowledgeRecord
 from app.knowledge.repository import KnowledgeChunkRepository
 from app.knowledge.retrieval import KnowledgeRetriever, RetrievedChunk
 from app.knowledge.service import (
+    KnowledgeService,
     build_knowledge_service,
     get_knowledge_service,
     reset_knowledge_service,
@@ -216,6 +219,28 @@ async def test_blank_query_makes_no_embedding_call(store, test_sessionmaker):
     assert embedder.calls == []
 
 
+async def test_all_hits_below_min_score_returns_empty_without_mysql_read(
+    test_sessionmaker, clean_db, store
+):
+    rows = await add_chunks(test_sessionmaker, [make_record()])
+    store.upsert([(rows[0].id, "policy", [0.0, 1.0, 0.0, 0.0])])
+
+    def forbidden_session_factory():
+        raise AssertionError(
+            "MySQL must not be read when no hit passes min_score"
+        )
+
+    embedder = FakeEmbedder([1.0, 0.0, 0.0, 0.0])
+    retriever = make_retriever(
+        store, forbidden_session_factory, embedder, min_score=0.35
+    )
+
+    hits = await retriever.search("运费怎么算")
+
+    assert hits == []
+    assert embedder.calls == [["运费怎么算"]]
+
+
 async def test_build_knowledge_service_wires_dependencies(tmp_path, settings):
     service_settings = settings.model_copy(
         update={"knowledge_milvus_uri": str(tmp_path / "service.db")}
@@ -239,29 +264,201 @@ async def test_build_knowledge_service_wires_dependencies(tmp_path, settings):
         await dispose_engine()
 
 
-def test_get_knowledge_service_is_a_settings_cache(monkeypatch, settings):
-    built: list[object] = []
+class FakeCachedService:
+    """Stand-in for :class:`KnowledgeService` used by the cache tests."""
 
-    def fake_build(active_settings: Settings) -> object:
-        service = object()
+    def __init__(self, close_error: Exception | None = None) -> None:
+        self.closed = False
+        self.close_error = close_error
+
+    async def aclose(self) -> None:
+        self.closed = True
+        if self.close_error is not None:
+            raise self.close_error
+
+
+async def test_get_knowledge_service_is_a_settings_cache(monkeypatch, settings):
+    built: list[FakeCachedService] = []
+
+    def fake_build(active_settings: Settings) -> FakeCachedService:
+        service = FakeCachedService()
         built.append(service)
         return service
 
     monkeypatch.setattr("app.knowledge.service.build_knowledge_service", fake_build)
-    service_settings = settings.model_copy(
-        update={"knowledge_milvus_uri": "./data/retrieval-test.db"}
+    base = settings.model_copy(
+        update={"knowledge_milvus_uri": "./data/retrieval-cache.db"}
     )
     try:
-        first = get_knowledge_service(service_settings)
-        again = get_knowledge_service(service_settings.model_copy())
-        assert again is first
+        first = get_knowledge_service(base)
         assert built == [first]
-    finally:
-        reset_knowledge_service()
 
-    rebuilt = get_knowledge_service(service_settings)
+        # Equal settings and an unrelated field change reuse the singleton.
+        assert get_knowledge_service(base.model_copy()) is first
+        assert (
+            get_knowledge_service(base.model_copy(update={"brand_name": "另一个品牌"}))
+            is first
+        )
+        assert built == [first]
+
+        # Fields the service is built from produce a different instance.
+        other_uri = get_knowledge_service(
+            base.model_copy(update={"knowledge_milvus_uri": "./data/other.db"})
+        )
+        other_key = get_knowledge_service(
+            base.model_copy(
+                update={"embedding_api_key": SecretStr("sk-something-else")}
+            )
+        )
+        assert other_uri is not first
+        assert other_key is not first
+        assert built == [first, other_uri, other_key]
+    finally:
+        await reset_knowledge_service()
+    # reset closes every cached service, not just the last one.
+    assert all(service.closed for service in built)
+
+    rebuilt = get_knowledge_service(base)
     try:
         assert rebuilt is not first
-        assert built == [first, rebuilt]
+        assert built == [first, other_uri, other_key, rebuilt]
     finally:
-        reset_knowledge_service()
+        await reset_knowledge_service()
+
+
+async def test_failed_build_is_not_cached(monkeypatch, settings):
+    attempts: list[Settings] = []
+    service = FakeCachedService()
+
+    def flaky_build(active_settings: Settings) -> FakeCachedService:
+        attempts.append(active_settings)
+        if len(attempts) == 1:
+            raise RuntimeError("milvus unavailable")
+        return service
+
+    monkeypatch.setattr("app.knowledge.service.build_knowledge_service", flaky_build)
+    service_settings = settings.model_copy(
+        update={"knowledge_milvus_uri": "./data/retry.db"}
+    )
+    try:
+        with pytest.raises(RuntimeError, match="milvus unavailable"):
+            get_knowledge_service(service_settings)
+        # The failed build left nothing cached, so the next call retries.
+        assert get_knowledge_service(service_settings) is service
+        assert len(attempts) == 2
+    finally:
+        await reset_knowledge_service()
+    assert service.closed is True
+
+
+async def test_reset_closes_cached_service_and_releases_milvus_lock(
+    settings, tmp_path
+):
+    milvus_uri = str(tmp_path / "locked.db")
+    service_settings = settings.model_copy(
+        update={"knowledge_milvus_uri": milvus_uri}
+    )
+    service = get_knowledge_service(service_settings)
+    try:
+        assert service.store.has_collection() is True
+
+        await reset_knowledge_service()
+
+        # The cached store's client is really closed: using it again raises.
+        with pytest.raises(MilvusException):
+            service.store.has_collection()
+        # The embedder's HTTP client is closed too.
+        assert service.embedder._client.is_closed is True
+
+        # A fresh store on the same data directory is constructible again.
+        reopened = KnowledgeVectorStore(milvus_uri, settings.embedding_dimension)
+        try:
+            reopened.ensure_collection()
+            assert reopened.has_collection() is True
+        finally:
+            reopened.close()
+    finally:
+        await reset_knowledge_service()
+        await dispose_engine()
+
+
+async def test_reset_continues_when_one_service_fails_to_close(
+    monkeypatch, settings, caplog
+):
+    failing = FakeCachedService(close_error=RuntimeError("embedder close boom"))
+    healthy = FakeCachedService()
+    services = [failing, healthy]
+
+    def fake_build(active_settings: Settings) -> FakeCachedService:
+        return services.pop(0)
+
+    monkeypatch.setattr("app.knowledge.service.build_knowledge_service", fake_build)
+    get_knowledge_service(
+        settings.model_copy(update={"knowledge_milvus_uri": "./data/close-a.db"})
+    )
+    get_knowledge_service(
+        settings.model_copy(update={"knowledge_milvus_uri": "./data/close-b.db"})
+    )
+
+    with caplog.at_level(logging.WARNING, logger="app.knowledge.service"):
+        await reset_knowledge_service()
+
+    assert failing.closed is True
+    assert healthy.closed is True
+    assert "failed to close cached knowledge service" in caplog.text
+    assert "embedder close boom" in caplog.text
+    # Neither the embedding API key nor the DB password may reach the log.
+    assert settings.embedding_api_key.get_secret_value() not in caplog.text
+    assert "root:test" not in caplog.text
+
+
+class _FailingEmbedder:
+    async def aclose(self) -> None:
+        raise RuntimeError("embedder close boom")
+
+
+class _RecordingStore:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+async def test_aclose_closes_store_even_when_embedder_close_fails():
+    store = _RecordingStore()
+    service = KnowledgeService(_FailingEmbedder(), store, retriever=None)
+
+    with pytest.raises(RuntimeError, match="embedder close boom"):
+        await service.aclose()
+
+    assert store.closed is True
+
+
+def test_build_failure_does_not_create_embedder(monkeypatch, settings, tmp_path):
+    created: list[Settings] = []
+
+    def fake_build_embedding_client(active_settings: Settings) -> object:
+        created.append(active_settings)
+        return object()
+
+    def failing_ensure_collection(self) -> None:
+        raise RuntimeError("ensure collection failed")
+
+    monkeypatch.setattr(
+        "app.knowledge.service.build_embedding_client",
+        fake_build_embedding_client,
+    )
+    monkeypatch.setattr(
+        KnowledgeVectorStore, "ensure_collection", failing_ensure_collection
+    )
+    failing_settings = settings.model_copy(
+        update={"knowledge_milvus_uri": str(tmp_path / "failing.db")}
+    )
+
+    with pytest.raises(RuntimeError, match="ensure collection failed"):
+        build_knowledge_service(failing_settings)
+
+    # The embedder is built only after the store is ready, so this failure path
+    # never creates an HTTP client that could leak.
+    assert created == []
