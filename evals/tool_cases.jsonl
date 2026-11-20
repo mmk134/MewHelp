@@ -2,7 +2,7 @@
 {"id":"order_1001","message":"帮我查一下订单 1001 的状态","expected_tool":"query_order"}
 {"id":"product_p200","message":"商品 P200 还有货吗","expected_tool":"query_product"}
 {"id":"faq_return","message":"退货政策是什么","expected_tool":"query_faq"}
-{"id":"faq_shipping_fee_miss","message":"邮费是多少","expected_tool":"query_faq"}
+{"id":"faq_shipping_fee_hit","message":"邮费是多少","expected_tool":"query_faq"}
 {"id":"ticket_handoff","message":"我要投诉，帮我转人工","expected_tool":"create_ticket"}
 {"id":"greeting","message":"你好","expected_tool":null}
 {"id":"missing_order","message":"订单号我忘了，耳机坏了怎么办","expected_tool":null}

@@ -31,7 +31,7 @@ async def evaluate() -> int:
     )
     cases = load_cases()
     correct = 0
-    faq_miss_held = False
+    faq_hit_held = False
 
     try:
         for case in cases:
@@ -55,30 +55,35 @@ async def evaluate() -> int:
             if selected == "query_faq" and calls:
                 result = await registry.execute(calls[0])
                 print(f"  faq_result={result.to_dict()}")
-                if case["id"] == "faq_shipping_fee_miss":
+                if case["id"] == "faq_shipping_fee_hit":
+                    data = result.data if isinstance(result.data, dict) else {}
+                    matches = data.get("matches") or []
                     held = (
                         result.ok is True
-                        and isinstance(result.data, dict)
-                        and result.data.get("found") is False
+                        and data.get("found") is True
+                        and any(
+                            "运费" in str(match.get("answer", ""))
+                            for match in matches
+                        )
                     )
-                    faq_miss_held = held
+                    faq_hit_held = held
                     if not held:
                         print(
-                            "  [MISS-FAIL] faq_shipping_fee_miss requires "
-                            f"ok=true found=false; got ok={result.ok} "
-                            f"data={result.data}"
+                            "  [HIT-FAIL] faq_shipping_fee_hit requires "
+                            "ok=true found=true and a match answer containing "
+                            f"运费; got ok={result.ok} data={result.data}"
                         )
-            elif case["id"] == "faq_shipping_fee_miss":
+            elif case["id"] == "faq_shipping_fee_hit":
                 print(
-                    "  [MISS-FAIL] faq_shipping_fee_miss must select "
+                    "  [HIT-FAIL] faq_shipping_fee_hit must select "
                     f"query_faq; got selected={selected}"
                 )
 
         total = len(cases)
         print("\n=== tool-selection eval ===")
         print(f"total={total} correct={correct} accuracy={correct / total:.1%}")
-        print(f"faq_miss_held={faq_miss_held}")
-        passed = (correct / total >= 0.9) and faq_miss_held
+        print(f"faq_hit_held={faq_hit_held}")
+        passed = (correct / total >= 0.9) and faq_hit_held
         print(f"gate={'PASS' if passed else 'FAIL'}")
         return 0 if passed else 1
     finally:
