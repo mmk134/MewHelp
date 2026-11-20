@@ -6,7 +6,7 @@ import pytest
 import pytest_asyncio
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessageChunk, BaseMessage
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -15,7 +15,14 @@ os.environ.setdefault("LLM_MODEL", "test-model")
 os.environ.setdefault("LLM_API_KEY", "test-key")
 
 from app.config import Settings, get_settings  # noqa: E402
-from app.db.models import Conversation, FAQ, Message, Ticket  # noqa: E402
+from app.db.models import (  # noqa: E402
+    Conversation,
+    FAQ,
+    KnowledgeChunk,
+    Message,
+    QAExtractionStaging,
+    Ticket,
+)
 from app.llm import get_chat_model, get_structured_model  # noqa: E402
 from app.main import create_app  # noqa: E402
 
@@ -87,6 +94,10 @@ def settings() -> Settings:
         tool_timeout_seconds=5.0,
         tool_max_attempts=2,
         demo_user_id="web-demo",
+        embedding_base_url="http://embed.local/v1",
+        embedding_model="BAAI/bge-m3",
+        embedding_api_key="sk-test",
+        milvus_uri="./data/t.db",
     )
 
 
@@ -128,6 +139,11 @@ async def test_sessionmaker():
 
 
 async def _clean_test_tables(session) -> None:
+    await session.execute(
+        update(KnowledgeChunk).values(prev_chunk_id=None, next_chunk_id=None)
+    )
+    await session.execute(delete(KnowledgeChunk))
+    await session.execute(delete(QAExtractionStaging))
     await session.execute(delete(Ticket))
     await session.execute(delete(Message))
     await session.execute(delete(Conversation))

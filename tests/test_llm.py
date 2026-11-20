@@ -15,6 +15,10 @@ def make_settings() -> Settings:
         service_channel="在线客服",
         database_url="mysql+aiomysql://root:test@127.0.0.1:3306/mewhelp_ch02_test?charset=utf8mb4",
         test_database_url="mysql+aiomysql://root:test@127.0.0.1:3306/mewhelp_ch02_test?charset=utf8mb4",
+        embedding_base_url="http://embed.local/v1",
+        embedding_model="BAAI/bge-m3",
+        embedding_api_key="sk-test",
+        milvus_uri="./data/t.db",
     )
 
 

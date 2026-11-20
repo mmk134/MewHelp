@@ -14,6 +14,10 @@ BASE = {
     "service_channel": "在线客服",
     "database_url": "mysql+aiomysql://root:test@127.0.0.1:3306/mewhelp_ch02_test?charset=utf8mb4",
     "test_database_url": "mysql+aiomysql://root:test@127.0.0.1:3306/mewhelp_ch02_test?charset=utf8mb4",
+    "embedding_base_url": "http://embed.local/v1",
+    "embedding_model": "BAAI/bge-m3",
+    "embedding_api_key": "sk-test",
+    "milvus_uri": "./data/t.db",
 }
 
 
@@ -50,3 +54,22 @@ def test_api_key_is_masked_in_repr_and_dump() -> None:
     assert "test-key" not in repr(settings)
     assert settings.llm_api_key.get_secret_value() == "test-key"
     assert settings.model_dump()["llm_api_key"] != "test-key"
+
+
+def test_kb_settings_defaults_and_validation() -> None:
+    settings = make_settings()
+
+    assert settings.embedding_dimension == 1024
+    assert settings.kb_docs_dir == "./data/kb"
+    assert settings.kb_chunk_max_chars == 600
+    assert settings.kb_chunk_overlap_chars == 80
+    assert settings.kb_table_rows_per_chunk == 6
+    assert settings.kb_top_k == 3
+    assert settings.kb_min_score == 0.35
+    assert settings.embedding_api_key.get_secret_value() == "sk-test"
+    with pytest.raises(ValidationError, match="KB_CHUNK_OVERLAP_CHARS"):
+        make_settings(kb_chunk_max_chars=50, kb_chunk_overlap_chars=80)
+    with pytest.raises(ValidationError, match="EMBEDDING_DIMENSION"):
+        make_settings(embedding_dimension=0)
+    with pytest.raises(ValidationError, match="KB_TOP_K"):
+        make_settings(kb_top_k=0)

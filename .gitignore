@@ -12,3 +12,5 @@ dist/
 build/
 *.egg-info/
 *.log
+data/*.db/
+.uv-cache/

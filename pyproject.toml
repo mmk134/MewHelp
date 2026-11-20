@@ -13,6 +13,9 @@ dependencies = [
     "sqlalchemy[asyncio]==2.1.3",
     "aiomysql==0.3.2",
     "cryptography==50.0.2",
+    "pymilvus==3.0.3",
+    "milvus-lite==3.2.2",
+    "httpx==0.28.1",
 ]
 
 [dependency-groups]

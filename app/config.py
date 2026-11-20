@@ -25,6 +25,17 @@ class Settings(BaseSettings):
     demo_user_id: str = Field(default="web-demo", min_length=1)
     brand_name: str = Field(default="MewShop", min_length=1)
     service_channel: str = Field(default="在线客服", min_length=1)
+    embedding_base_url: str = Field(min_length=1)
+    embedding_model: str = Field(min_length=1)
+    embedding_api_key: SecretStr = Field(min_length=1)
+    embedding_dimension: int = 1024
+    milvus_uri: str = Field(min_length=1)
+    kb_docs_dir: str = Field(default="./data/kb", min_length=1)
+    kb_chunk_max_chars: int = 600
+    kb_chunk_overlap_chars: int = 80
+    kb_table_rows_per_chunk: int = 6
+    kb_top_k: int = 3
+    kb_min_score: float = 0.35
 
     @model_validator(mode="after")
     def validate_token_budgets(self) -> "Settings":
@@ -32,6 +43,18 @@ class Settings(BaseSettings):
             raise ValueError(
                 "LLM_CONTEXT_TOKENS must be greater than LLM_MAX_OUTPUT_TOKENS"
             )
+        return self
+
+    @model_validator(mode="after")
+    def validate_kb_settings(self) -> "Settings":
+        if self.kb_chunk_overlap_chars >= self.kb_chunk_max_chars:
+            raise ValueError(
+                "KB_CHUNK_OVERLAP_CHARS must be smaller than KB_CHUNK_MAX_CHARS"
+            )
+        if self.embedding_dimension <= 0:
+            raise ValueError("EMBEDDING_DIMENSION must be positive")
+        if self.kb_top_k < 1:
+            raise ValueError("KB_TOP_K must be at least 1")
         return self
 
 
