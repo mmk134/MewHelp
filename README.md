@@ -138,7 +138,7 @@ SSE 事件：`meta` →（可能 `tool`*）→ `token`* → `done`；失败时 `
 
 - 流开始前的校验失败返回普通 HTTP JSON（不建立 SSE 流）：请求字段非法 → `422`；会话不存在 → `404`；数据库/服务不可用 → `503`；系统提示 + 当前消息超出 token 预算 → `413`。
 - 流开始后的失败走 `meta` → `error`。
-- 知识库检索用例：`demo/kb-queries.json` 是「邮费是多少」的请求体（工具徽标为 `FAQ 查询`）。
+- 知识库检索用例：`demo/kb-queries.json` 是「邮费是多少」的请求体（工具徽标为 `FAQ 查询`）。实测回答（验收口径：满 99 包邮 / 未满 10 元）：「单笔订单满 99 元包邮，未满 99 元收取 10 元运费；偏远地区运费另计。请问您要下单的收货地址在哪个地区？我可以帮您进一步确认。」——检索命中 FAQ「运费怎么算」，回答只按该 FAQ 条目给 10 元，不罗列另一份文档的 6 元。
 
 同一 `conversation_id` 的后续轮次只回放“完整轮次的 user + final assistant”，工具调用/工具结果只落库、不回放；会话与消息存 MySQL，重启不丢（锁为单进程内的每会话 `asyncio.Lock`）。
 
@@ -243,7 +243,7 @@ uv run python -m evals.run_mining_eval
 - Milvus Lite 单进程独占数据目录：数据目录锁由打开它的进程持有到进程退出，所以在线服务、建库、挖掘不能同时使用同一个 `KNOWLEDGE_MILVUS_URI`；`MilvusClient.close()` 只关闭 client，不释放该锁。
 - 知识库单例（`app/knowledge/service.py`）不在应用 shutdown 时关闭：`app/main.py` 的 lifespan 没接 `reset_knowledge_service`，Web 进程退出时由操作系统回收客户端；数据目录锁也因此跟进程退出释放。需要优雅关闭时由调用方（测试/CLI）显式 `aclose`。
 - 代码块可能超过 `KB_CHUNK_MAX_CHARS`：按设计切分时把围栏代码块当作不可切分整块，长度上限对代码块不生效（普通段落/列表仍按上限切）。
-- 运费 10 元 / 6 元的文档冲突是**有意保留**的文档矛盾：`data/kb/product-faq.md` 的「运费怎么算」写 10 元，`data/kb/billing-shipping.md` 的「运费与包邮」写 6 元；验收与检索以 FAQ「运费怎么算」条目为 Top-1 优先，seed FAQ 里同题的旧条目因与文档冲突被跳过。模型回答可能同时引用两个来源。
+- 运费 10 元 / 6 元的文档冲突是**有意保留**的文档矛盾：`data/kb/product-faq.md` 的「运费怎么算」写 10 元，`data/kb/billing-shipping.md` 的「运费与包邮」写 6 元。检索层以 FAQ 条目为 Top-1；回答层由 agent system prompt 明确「多条知识矛盾时以 `category` 含 FAQ 的条目为准，只按该条目作答」，所以验收回答只给「满 99 元包邮 / 未满 10 元」，不罗列 6 元。seed FAQ 里同题的旧条目因与文档冲突在建库时被跳过。
 - 挖掘质量取决于 LLM：prompt 会拒绝「暂时无法确认/转接人工」这类兜底话术，但抽取仍可能漏问答或抽错；改 prompt 后用 `run_mining_eval` 的标注样例验收。
 - 每轮只执行第一个工具调用，不做多工具并行，也没有 Agent 循环。
 - 订单、商品、物流为确定性 mock 数据，不接真实业务系统。
