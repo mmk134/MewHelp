@@ -21,3 +21,21 @@ class SectionChunk:
     text: str
     is_table: bool = False
     table_header: str | None = None
+
+
+@dataclass(frozen=True)
+class KnowledgeRecord:
+    """One assembled knowledge-base row, independent of any storage.
+
+    ``section_path`` is the stable natural-key anchor (a document's block
+    section path, ``FAQ 表 > <category>`` or ``历史对话挖掘``), while
+    ``questions``/``answer`` are what get embedded and shown to the model.
+    """
+
+    category: str
+    questions: str
+    answer: str
+    section_path: str
+    content_type: str
+    is_key_clause: bool
+    source_root: str
