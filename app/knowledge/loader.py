@@ -7,9 +7,11 @@ files, applies the chunker, and derives every retrieval-facing field from spec
 
 Field rules:
 
-* ``section_path`` = the chunk's heading path joined by ``" > "``; a leaf
-  section split into several chunks gets `` #i`` (``i >= 2``) so the natural key
-  ``(content_type, section_path, questions)`` stays unique.
+* ``section_path`` = the chunk's heading path joined by ``" > "``.  Every
+  re-emission of the same path inside one document -- a leaf section split into
+  several chunks, a repeated heading path, or a preamble colliding with the h1
+  body -- gets the next ordinal `` #i`` (``i >= 2``) so the natural key
+  ``(content_type, section_path, questions)`` stays unique per document.
 * ``questions`` is always the clean leaf heading (never the ordinal), because it
   is embedded and returned to the model.
 * ``category`` is the parent path joined by ``" > "``; a single-level document
@@ -68,6 +70,7 @@ FAQ_SKIP_RULES: dict[str, str] = {
 }
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$")
+_FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
 
 
 class EmptyKnowledgeBaseError(RuntimeError):
@@ -91,16 +94,14 @@ def load_document(path: Path, *, settings: Settings) -> list[KnowledgeRecord]:
     root = _document_root(text, path)
     content_type = _CONTENT_TYPE_BY_FILENAME.get(path.name, _DEFAULT_CONTENT_TYPE)
 
-    previous_path: tuple[str, ...] | None = None
-    ordinal = 0
+    seen_paths: dict[str, int] = {}
     records: list[KnowledgeRecord] = []
     for chunk in chunks:
-        if chunk.heading_path == previous_path:
-            ordinal += 1
-        else:
-            previous_path = chunk.heading_path
-            ordinal = 1
         section_path, questions, category = _section_fields(chunk.heading_path, root)
+        # A natural key must be unique per document; the ordinal counts every
+        # earlier emission of the same base path, not just one leaf run.
+        ordinal = seen_paths.get(section_path, 0) + 1
+        seen_paths[section_path] = ordinal
         if ordinal >= 2:
             section_path = f"{section_path} #{ordinal}"
         records.append(
@@ -122,10 +123,12 @@ def load_documents(
 ) -> tuple[list[KnowledgeRecord], list[str]]:
     """Load every ``*.md`` file in ``docs_dir``.
 
-    Returns the records plus human-readable skip messages for Markdown files
-    that produce no chunk (e.g. a file with only headings).  Raises
-    :class:`EmptyKnowledgeBaseError` when the directory is missing, when it has
-    no Markdown file, or when no record could be assembled at all.
+    Returns ``(records, skipped)``.  ``skipped`` holds one readable message per
+    Markdown file that produces no chunk, in the form
+    ``SKIP <filename> → 无可入库正文`` (symmetric with
+    :func:`load_faq_records`).  Raises :class:`EmptyKnowledgeBaseError` when the
+    directory is missing, when it has no Markdown file, or when no record could
+    be assembled at all.
     """
     if not docs_dir.is_dir():
         raise EmptyKnowledgeBaseError(f"知识库目录不存在: {docs_dir}")
@@ -188,10 +191,24 @@ def _section_fields(
 
 
 def _document_root(text: str, path: Path) -> str:
-    """Return the document root: first h1, else first heading, else file stem."""
+    """Return the document root: first h1, else first heading, else file stem.
+
+    Fenced code is skipped so a shell comment like ``# install deps`` can never
+    become ``source_root``.
+    """
     first_heading: str | None = None
+    fence: str | None = None
     for line in text.splitlines():
-        match = _HEADING_RE.match(line.lstrip())
+        stripped = line.lstrip()
+        if fence is not None:
+            if stripped.startswith(fence):
+                fence = None
+            continue
+        fence_match = _FENCE_RE.match(stripped)
+        if fence_match is not None:
+            fence = fence_match.group(1)
+            continue
+        match = _HEADING_RE.match(stripped)
         if match is None:
             continue
         title = match.group(2).strip()

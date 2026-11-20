@@ -35,11 +35,17 @@ def write_doc(tmp_path, name: str, body: str):
     return path
 
 
+def natural_keys(records) -> list[tuple[str, str, str]]:
+    """The storage natural key T6/T7 upsert on."""
+    return [(r.content_type, r.section_path, r.questions) for r in records]
+
+
 def test_section_fields_and_embedding_text(tmp_path):
     doc = tmp_path / "returns-policy.md"
     # 注: brief 原 fixture 的 answer 是「自签收之日起 7 天内可退。」, 不含关键词表
     # 里的「退货」, 与「answer 含关键词 → is_key_clause」字段规则矛盾; 这里改成
-    # 真实语料里的「可申请退货」, 让该断言同时验证 keyword 规则。
+    # sql/seed_ch02.sql 里 FAQ#1 答案中的「可申请退货」, 让该断言同时验证 keyword
+    # 规则。
     doc.write_text(
         "# 退货退款政策\n\n## 无理由退货\n\n### 适用范围\n\n自签收之日起 7 天内可申请退货。\n",
         encoding="utf-8",
@@ -123,6 +129,58 @@ def test_document_without_any_heading_uses_filename_stem(tmp_path):
     assert r.category == ""
     assert r.source_root == "cat-care"
     assert r.content_type == "manual"
+
+
+def test_document_without_h1_uses_first_heading_as_root(tmp_path):
+    # Ruling C: 无一级标题时用第一个任意级标题当根（保持 prune 前缀有意义）。
+    doc = write_doc(tmp_path, "shipping.md", "## 配送范围\n\n全国大部分地区支持配送。\n")
+    records = load_document(doc, settings=make_settings())
+    assert len(records) == 1
+    r = records[0]
+    assert r.source_root == "配送范围"
+    assert r.section_path == "配送范围"
+    assert r.questions == "配送范围"
+    assert r.category == "配送范围"
+    assert r.content_type == "manual"
+
+
+def test_document_root_skips_headings_inside_fenced_code(tmp_path):
+    # Ruling B: 围栏代码里的 `# install deps` 不是标题，不能当 source_root。
+    doc = write_doc(
+        tmp_path,
+        "setup.md",
+        "```bash\n# install deps\n```\n\n# 安装手册\n\n## 步骤\n\n正文。\n",
+    )
+    records = load_document(doc, settings=make_settings())
+    assert [r.source_root for r in records] == ["安装手册", "安装手册"]
+    assert [r.section_path for r in records] == ["安装手册", "安装手册 > 步骤"]
+
+
+def test_repeated_heading_path_keeps_natural_keys_unique(tmp_path):
+    # Ruling A: 同名标题在文档里非连续出现两次，第 2 个叶子节也要拿到新序号，
+    # 否则 (content_type, section_path, questions) 会重复、T6/T7 upsert 会覆盖。
+    doc = write_doc(
+        tmp_path,
+        "handbook.md",
+        "# 手册\n\n## 常见问题\n\n第一次说明。\n\n"
+        "## 配送\n\n配送说明。\n\n## 常见问题\n\n第二次说明。\n",
+    )
+    records = load_document(doc, settings=make_settings())
+    assert [r.section_path for r in records] == [
+        "手册 > 常见问题",
+        "手册 > 配送",
+        "手册 > 常见问题 #2",
+    ]
+    assert len(set(natural_keys(records))) == len(records)
+
+
+def test_preamble_and_h1_body_keep_natural_keys_unique(tmp_path):
+    # Ruling A: 前言块派生出的 section_path 与 h1 正文块相同，后者必须拿 #2。
+    doc = write_doc(tmp_path, "preamble-body.md", "前言说明。\n\n# 总则\n\n总则正文。\n")
+    records = load_document(doc, settings=make_settings())
+    assert [r.section_path for r in records] == ["总则", "总则 #2"]
+    assert [r.category for r in records] == ["", "总则"]
+    assert len(set(natural_keys(records))) == len(records)
 
 
 @pytest.mark.parametrize(
