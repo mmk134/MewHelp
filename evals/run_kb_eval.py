@@ -1,0 +1,189 @@
+"""Recall eval for the vector knowledge base (spec §12.2).
+
+Runs against the real SiliconFlow embedder and the real Milvus Lite store, using
+the same :class:`~app.knowledge.retrieval.KnowledgeRetriever` the online
+``query_faq`` tool uses.  For every case it prints the top-1 chunk, its cosine
+score and the verdict, then the three-gate summary:
+
+    Top-1 >= 0.75 and Top-3 >= 0.90 and every negative case found=false
+
+Afterwards it sweeps ``KB_MIN_SCORE`` over ``[0.20, 0.25, 0.30, 0.35, 0.40,
+0.45]``.  Each case is embedded once and the same raw hits are re-filtered for
+every threshold, so the six rows cost no extra embedding calls.  The suggested
+value is the largest threshold where the positives' Top-1 does not drop and every
+negative is still rejected (spec §12.2); the gate itself is judged on the
+configured ``settings.kb_min_score``, i.e. exactly what production would use.
+
+Exit code 0 when the gate passes, 1 otherwise.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+from app.config import get_settings
+from app.db.engine import dispose_engine
+from app.knowledge.retrieval import KnowledgeRetriever, RetrievedChunk
+from app.knowledge.service import KnowledgeService, build_knowledge_service
+
+CASES_PATH = Path(__file__).with_name("kb_cases.jsonl")
+
+THRESHOLDS = [0.20, 0.25, 0.30, 0.35, 0.40, 0.45]
+# The sweep needs a little headroom over ``kb_top_k`` so a threshold can be
+# judged on the same ranked list the gate would have seen.
+SWEEP_LIMIT = 5
+
+
+def load_cases() -> list[dict]:
+    return [
+        json.loads(line)
+        for line in CASES_PATH.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+def hit(chunk: RetrievedChunk, case: dict) -> bool:
+    """The single hit predicate of spec §12.2."""
+    section = (case.get("expect_section") or "").strip().lower()
+    if section and section in chunk.section_path.lower():
+        return True
+    return any(keyword in chunk.answer for keyword in (case.get("expect_any") or []))
+
+
+def _top1_fields(chunks: list[RetrievedChunk]) -> str:
+    if not chunks:
+        return "top1_section=None score=None"
+    return f"top1_section={chunks[0].section_path!r} score={chunks[0].score:.4f}"
+
+
+async def sweep(
+    retriever: KnowledgeRetriever,
+    cases: list[dict],
+    positives: list[dict],
+    negatives: list[dict],
+    *,
+    configured: float,
+) -> float:
+    """Print the threshold sweep and return the suggested ``KB_MIN_SCORE``."""
+    # One embedding per case, then re-filter the same ranked list per threshold.
+    sweep_retriever = KnowledgeRetriever(
+        session_factory=retriever.session_factory,
+        embedder=retriever.embedder,
+        store=retriever.store,
+        top_k=SWEEP_LIMIT,
+        min_score=0.0,
+    )
+    raw: dict[str, list[RetrievedChunk]] = {}
+    for case in cases:
+        raw[case["id"]] = await sweep_retriever.search(case["query"])
+
+    print("\n=== KB_MIN_SCORE sweep ===")
+    rows: list[tuple[float, int, int, int]] = []
+    for threshold in THRESHOLDS:
+        top1 = top3 = rejected = 0
+        for case in positives:
+            filtered = [c for c in raw[case["id"]] if c.score >= threshold]
+            if filtered and hit(filtered[0], case):
+                top1 += 1
+            if any(hit(c, case) for c in filtered[:3]):
+                top3 += 1
+        for case in negatives:
+            if not [c for c in raw[case["id"]] if c.score >= threshold]:
+                rejected += 1
+        rows.append((threshold, top1, top3, rejected))
+        print(
+            f"threshold={threshold:.2f} "
+            f"positives_top1={top1}/{len(positives)} "
+            f"positives_top3={top3}/{len(positives)} "
+            f"negatives_rejected={rejected}/{len(negatives)}"
+        )
+
+    best_top1 = rows[0][1]
+    eligible = [t for t, top1, _top3, rejected in rows
+                if top1 == best_top1 and rejected == len(negatives)]
+    suggested = max(eligible) if eligible else configured
+    print(
+        f"best_positives_top1={best_top1}/{len(positives)} "
+        f"suggested_KB_MIN_SCORE={suggested:.2f} "
+        f"configured_KB_MIN_SCORE={configured:.2f}"
+    )
+    if abs(suggested - configured) > 1e-9:
+        print(
+            f"NOTE: write KB_MIN_SCORE={suggested:.2f} into .env and .env.example "
+            "as the chosen value."
+        )
+    return suggested
+
+
+async def evaluate(service: KnowledgeService) -> int:
+    retriever = service.retriever
+    cases = load_cases()
+    positives = [case for case in cases if case["expect_found"]]
+    negatives = [case for case in cases if not case["expect_found"]]
+
+    top1_hits = 0
+    top3_hits = 0
+    negatives_ok = 0
+    for case in cases:
+        chunks = await retriever.search(case["query"])
+        if case["expect_found"]:
+            top1_hit = bool(chunks) and hit(chunks[0], case)
+            top3_hit = any(hit(chunk, case) for chunk in chunks[:3])
+            top1_hits += int(top1_hit)
+            top3_hits += int(top3_hit)
+            print(
+                f"[POS] {case['id']} query={case['query']} "
+                f"{_top1_fields(chunks)} "
+                f"top1_hit={top1_hit} top3_hit={top3_hit} "
+                f"verdict={'HIT' if top1_hit else 'MISS'}"
+            )
+        else:
+            found = bool(chunks)
+            negatives_ok += int(not found)
+            print(
+                f"[NEG] {case['id']} query={case['query']} found={found} "
+                f"{_top1_fields(chunks)} "
+                f"verdict={'PASS' if not found else 'FAIL'}"
+            )
+
+    top1_rate = top1_hits / len(positives)
+    top3_rate = top3_hits / len(positives)
+    all_negatives_rejected = negatives_ok == len(negatives)
+    print("\n=== recall eval ===")
+    print(
+        f"positives={len(positives)} top1={top1_hits}/{len(positives)} "
+        f"({top1_rate:.1%}) top3={top3_hits}/{len(positives)} "
+        f"({top3_rate:.1%}) negatives_rejected={negatives_ok}/{len(negatives)}"
+    )
+    print(f"configured_KB_MIN_SCORE={get_settings().kb_min_score:.2f}")
+    passed = (
+        top1_rate >= 0.75 and top3_rate >= 0.90 and all_negatives_rejected
+    )
+    print(f"gate={'PASS' if passed else 'FAIL'}")
+
+    await sweep(
+        retriever,
+        cases,
+        positives,
+        negatives,
+        configured=get_settings().kb_min_score,
+    )
+    return 0 if passed else 1
+
+
+async def main() -> int:
+    settings = get_settings()
+    service: KnowledgeService | None = None
+    try:
+        service = build_knowledge_service(settings)
+        return await evaluate(service)
+    finally:
+        if service is not None:
+            await service.aclose()
+        await dispose_engine()
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

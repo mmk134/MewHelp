@@ -1,0 +1,11 @@
+{"id": "kb_fee_synonym", "query": "邮费是多少", "expect_section": "运费怎么算", "expect_any": ["满 99 元包邮", "10 元运费"], "expect_found": true}
+{"id": "kb_fee_rephrase", "query": "寄一单要多少运费", "expect_section": "运费", "expect_any": ["满 99", "包邮", "基础运费"], "expect_found": true}
+{"id": "kb_refund_timeliness", "query": "退款几天能到账", "expect_section": "退款时效", "expect_any": ["原路退回", "到账时效"], "expect_found": true}
+{"id": "kb_cat_bed_wash", "query": "猫窝能扔洗衣机吗", "expect_section": "猫窝是否可以机洗", "expect_any": ["机洗", "轻柔模式"], "expect_found": true}
+{"id": "kb_feeder_power_outage", "query": "喂食器断电了还喂吗", "expect_section": "自动喂食器 基础版", "expect_any": ["电池", "断电应对"], "expect_found": true}
+{"id": "kb_return_shipping_bearer", "query": "运费谁出", "expect_section": "退换货运费承担", "expect_any": ["买家承担", "平台承担"], "expect_found": true}
+{"id": "kb_warranty_duration", "query": "保修多久", "expect_section": "保修", "expect_any": ["12 个月"], "expect_found": true}
+{"id": "kb_invoice_issue", "query": "发票能补开吗", "expect_section": "开票时效", "expect_any": ["30 天", "申请开票"], "expect_found": true}
+{"id": "kb_neg_weather", "query": "今天天气怎么样", "expect_section": "", "expect_any": [], "expect_found": false}
+{"id": "kb_neg_poem", "query": "帮我写一首诗", "expect_section": "", "expect_any": [], "expect_found": false}
+{"id": "kb_neg_girlfriend", "query": "你有女朋友吗", "expect_section": "", "expect_any": [], "expect_found": false}

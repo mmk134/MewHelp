@@ -59,7 +59,14 @@ def test_api_key_is_masked_in_repr_and_dump() -> None:
     assert settings.model_dump()["llm_api_key"] != "test-key"
 
 
-def test_kb_settings_defaults_and_validation() -> None:
+def test_kb_settings_defaults_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # ``pymilvus.load_dotenv()`` copies the local .env into ``os.environ`` on
+    # import (see the test below), so a calibrated KB_MIN_SCORE written there
+    # would leak into this "code default" assertion.  Remove it to test the
+    # Settings default rather than the local environment.
+    monkeypatch.delenv("KB_MIN_SCORE", raising=False)
     settings = make_settings()
 
     assert settings.embedding_dimension == 1024
