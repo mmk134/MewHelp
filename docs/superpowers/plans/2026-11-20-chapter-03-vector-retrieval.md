@@ -19,7 +19,7 @@
 - 依赖安装走镜像：`$env:UV_INDEX_URL='https://pypi.tuna.tsinghua.edu.cn/simple'`、`$env:UV_CACHE_DIR='<repo>/.uv-cache'`；`uv.toml` 不改。
 - `.env` 已被 gitignore；`EMBEDDING_API_KEY` 只能进 `.env`，任何输出、日志、dev-notes、测试断言里都不许出现明文密钥。
 - 向量化文本固定为 `f"{category}\n{questions}\n{answer}"`。
-- Milvus Lite 3.x 的 `MILVUS_URI=./data/knowledge.db` 是**目录**；`data/*.db/` 与 `.uv-cache/` 进 `.gitignore`。
+- Milvus Lite 3.x 的 `KNOWLEDGE_MILVUS_URI=./data/knowledge.db` 是**目录**；`data/*.db/` 与 `.uv-cache/` 进 `.gitignore`。
 - 集合 `knowledge`：`id VARCHAR(64)` 主键 `auto_id=False`、`vector FLOAT_VECTOR(dim=1024)`、`chunk_id INT64`、`content_type VARCHAR(32)`、索引 `AUTOINDEX` + `COSINE`。
 - `query_faq` 入参 `QueryFAQInput(query, limit=3)` 与出参 `{"found": bool, "matches": [{question, answer, category}]}` 不变；`matches` 按相似度降序。
 - 本章只跑 dense 单路：不引入关键词召回、稀疏/混合检索、rerank。
@@ -73,7 +73,7 @@
 
 **Interfaces:**
 - Consumes: 既有 `Settings`、`Base`。
-- Produces: `Settings` 新字段 `embedding_base_url: str`、`embedding_model: str`、`embedding_api_key: SecretStr`、`embedding_dimension: int = 1024`、`milvus_uri: str`、`kb_docs_dir: str`、`kb_chunk_max_chars: int = 600`、`kb_chunk_overlap_chars: int = 80`、`kb_table_rows_per_chunk: int = 6`、`kb_top_k: int = 3`、`kb_min_score: float = 0.35`；ORM 类 `KnowledgeChunk`、`QAExtractionStaging`。
+- Produces: `Settings` 新字段 `embedding_base_url: str`、`embedding_model: str`、`embedding_api_key: SecretStr`、`embedding_dimension: int = 1024`、`knowledge_milvus_uri: str`、`kb_docs_dir: str`、`kb_chunk_max_chars: int = 600`、`kb_chunk_overlap_chars: int = 80`、`kb_table_rows_per_chunk: int = 6`、`kb_top_k: int = 3`、`kb_min_score: float = 0.35`；ORM 类 `KnowledgeChunk`、`QAExtractionStaging`。
 
 - [ ] **Step 1: 装依赖并核对版本**
 
@@ -106,7 +106,7 @@ def test_kb_settings_defaults_and_validation():
         llm_base_url="http://test.local/v1", llm_model="m", llm_api_key="k",
         database_url="mysql+aiomysql://u:p@127.0.0.1:3306/db_test",
         embedding_base_url="http://embed.local/v1", embedding_model="BAAI/bge-m3",
-        embedding_api_key="sk-test", milvus_uri="./data/t.db",
+        embedding_api_key="sk-test", knowledge_milvus_uri="./data/t.db",
     )
     assert settings.kb_chunk_max_chars == 600
     assert settings.kb_chunk_overlap_chars == 80
@@ -871,7 +871,7 @@ Expected: 中断后 `pending>0`；`--only-pending` 后 `pending=0`、`vector_id 
 
 - [ ] **Step 3: README 第三章说明**
 
-加：本章定位、新配置项、建表命令、建库/挖掘命令、定时任务示例（schtasks + cron）、评估命令、`MILVUS_URI` 是目录的说明、运费 10/6 元冲突是有意保留的文档矛盾、镜像安装提示；把「已知限制」里「FAQ 检索走 MySQL LIKE」一条替换为「dense 单路、无关键词/混合/重排」。
+加：本章定位、新配置项、建表命令、建库/挖掘命令、定时任务示例（schtasks + cron）、评估命令、`KNOWLEDGE_MILVUS_URI` 是目录、且不能叫 `MILVUS_URI` 的说明、运费 10/6 元冲突是有意保留的文档矛盾、镜像安装提示；把「已知限制」里「FAQ 检索走 MySQL LIKE」一条替换为「dense 单路、无关键词/混合/重排」。
 
 - [ ] **Step 4: dev-notes 追记**
 

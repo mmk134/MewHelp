@@ -44,7 +44,7 @@
 | 决策 | 结论 | 来源 |
 | --- | --- | --- |
 | 实现路线 | 手写切分管线 + `pymilvus` 直连，不用 LangChain splitter / VectorStore | 用户选 A |
-| 向量库部署 | Milvus Lite 本地库（`MILVUS_URI` 可换真 Milvus 地址） | 用户确认 |
+| 向量库部署 | Milvus Lite 本地库（`KNOWLEDGE_MILVUS_URI` 可换真 Milvus 地址(键名不用 `MILVUS_URI`:`pymilvus` 导入时会读 `.env` 的同名键并把它当服务端 URI)） | 用户确认 |
 | 嵌入服务 | 硅基流动 OpenAI 兼容接口，`BAAI/bge-m3`，1024 维，已 L2 归一化 | 用户指定并给 key |
 | 挖掘任务形态 | 一条命令能启动的离线 job，部署方式由用户决定 | 用户原话「搞命令能启动的job就行」 |
 | 知识文档来源 | 用户提供的 `data/kb/*.md` 六篇真实文档 | 用户提供 |
@@ -59,7 +59,7 @@
 安装前用 Context7 MCP 核对过的事实（`scripts/context7_mcp.py` 可复现查询）：
 
 - **pymilvus 3.0.3 / milvus-lite 3.2.2**：`uv pip install --dry-run` 解析通过（Python 3.12 / Windows，faiss-cpu 1.16.0 有 cp312 win_amd64 轮子）。
-- **Milvus Lite 3.x**：`MilvusClient("./xxx.db")` 会在该路径建**目录**而非单文件（官方文档明确「`.db` suffix does not mean a single portable file」）；2.x 的库文件不能直接被 3.x 打开。→ `MILVUS_URI=./data/knowledge.db` 是一个目录，需 gitignore。
+- **Milvus Lite 3.x**：`MilvusClient("./xxx.db")` 会在该路径建**目录**而非单文件（官方文档明确「`.db` suffix does not mean a single portable file」）；2.x 的库文件不能直接被 3.x 打开。→ `KNOWLEDGE_MILVUS_URI=./data/knowledge.db` 是一个目录，需 gitignore。
 - **`MilvusClient` 关键签名**（Context7 `_autodocs/api-reference/milvus-client.md`）：
   - `create_collection(collection_name, dimension=None, primary_field_name="id", id_type="int", vector_field_name="vector", metric_type="COSINE", auto_id=False, schema=None, index_params=None, **kwargs)`
   - `search(collection_name, data=[[...]], limit=10, output_fields=None, search_params=None, anns_field=None, **kwargs) -> List[List[dict]]`，命中项含字段值加 `id`、`distance`
@@ -107,7 +107,7 @@ EMBEDDING_BASE_URL=https://api.siliconflow.cn/v1
 EMBEDDING_MODEL=BAAI/bge-m3
 EMBEDDING_API_KEY=sk-xxx
 EMBEDDING_DIMENSION=1024
-MILVUS_URI=./data/knowledge.db
+KNOWLEDGE_MILVUS_URI=./data/knowledge.db
 KB_DOCS_DIR=./data/kb
 KB_CHUNK_MAX_CHARS=600
 KB_CHUNK_OVERLAP_CHARS=80
@@ -116,7 +116,7 @@ KB_TOP_K=3
 KB_MIN_SCORE=0.35
 ```
 
-`Settings` 增加对应字段：`embedding_base_url`、`embedding_model`、`embedding_api_key: SecretStr`、`embedding_dimension: int = 1024`、`milvus_uri`、`kb_docs_dir`、`kb_chunk_max_chars=600`、`kb_chunk_overlap_chars=80`、`kb_table_rows_per_chunk=6`、`kb_top_k=3`、`kb_min_score=0.35`。校验：`kb_chunk_overlap_chars < kb_chunk_max_chars`，`embedding_dimension > 0`，`kb_top_k >= 1`。
+`Settings` 增加对应字段：`embedding_base_url`、`embedding_model`、`embedding_api_key: SecretStr`、`embedding_dimension: int = 1024`、`knowledge_milvus_uri: str`、`kb_docs_dir`、`kb_chunk_max_chars=600`、`kb_chunk_overlap_chars=80`、`kb_table_rows_per_chunk=6`、`kb_top_k=3`、`kb_min_score=0.35`。校验：`kb_chunk_overlap_chars < kb_chunk_max_chars`，`embedding_dimension > 0`，`kb_top_k >= 1`。
 
 `KB_MIN_SCORE` 是召回闸门：低于该余弦值的命中丢弃，`found` 才有意义（否则任何问题都能返回垃圾）。初值 0.35，由评估集校准，最终值写回本文档与 README。
 
