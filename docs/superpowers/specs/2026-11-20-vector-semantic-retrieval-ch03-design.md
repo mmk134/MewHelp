@@ -116,7 +116,7 @@ KB_TOP_K=3
 KB_MIN_SCORE=0.55
 ```
 
-`Settings` 增加对应字段：`embedding_base_url`、`embedding_model`、`embedding_api_key: SecretStr`、`embedding_dimension: int = 1024`、`knowledge_milvus_uri: str`、`kb_docs_dir`、`kb_chunk_max_chars: int = Field(default=600, gt=0)`、`kb_chunk_overlap_chars: int = Field(default=80, ge=0)`、`kb_table_rows_per_chunk: int = Field(default=6, ge=1)`、`kb_top_k: int = Field(default=3, ge=1)`、`kb_min_score: float = Field(default=0.55, ge=0.0, le=1.0)`。校验：`kb_chunk_overlap_chars < kb_chunk_max_chars`，`embedding_dimension > 0`，`kb_top_k >= 1`（后两条同时由字段边界兜底）。
+`Settings` 增加对应字段：`embedding_base_url`、`embedding_model`、`embedding_api_key: SecretStr`、`embedding_dimension: int = 1024`、`knowledge_milvus_uri: str`、`kb_docs_dir`、`kb_chunk_max_chars: int = Field(default=600, gt=0)`、`kb_chunk_overlap_chars: int = Field(default=80, ge=0)`、`kb_table_rows_per_chunk: int = Field(default=6, ge=1)`、`kb_top_k: int = Field(default=3, ge=1)`、`kb_min_score: float = Field(default=0.55, ge=0.0, le=1.0)`。校验：`kb_chunk_overlap_chars < kb_chunk_max_chars`，`embedding_dimension > 0`（仅由校验器兜底），`kb_top_k >= 1`（字段边界与校验器双保险）。
 
 `KB_MIN_SCORE` 是召回闸门：低于该余弦值的命中丢弃，`found` 才有意义（否则任何问题都能返回垃圾）。**最终值 0.55**，由评估集校准（见 12.2）：扫描 `[0.20,0.25,0.30,0.35,0.40,0.45,0.50,0.55,0.60]`，在「没有任何正例丢掉 Top-1 且每条负例都被拒绝」的候选里取两侧 margin 最平衡的一档；最差负例 Top-1 为 0.4487、最弱正例 Top-1 为 0.6453，两者中点 0.5470，最近的扫描档位即 **0.55**（正例 margin +0.0953、负例 margin +0.1013）。0.60 同样满足门禁，但正例余量被压到 +0.0453，不如 0.55 平衡，故不取。
 
@@ -296,7 +296,7 @@ UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple uv add pymilvus milvus-lit
 | 用例 | exp_query | 期望命中 |
 | --- | --- | --- |
 | 邮费是多少 | 换说法（字面不同） | `product-faq`「运费怎么算」 |
-| 寄一单要多少运费 | 近义改写 | 运费说明（同上或 billing） |
+| 寄一单要多少运费 | 近义改写 | 运费说明（`product-faq`「运费怎么算」；收紧后不含 billing 的 6 元章节） |
 | 退款几天能到账 | 语义（文档只说时效无天数） | `returns-policy`「退款时效」 |
 | 猫窝能扔洗衣机吗 | 换说法 | `product-faq`「猫窝是否可以机洗」 |
 | 喂食器断电了还喂吗 | 换说法 | `product-specs`「自动喂食器 基础版」断电应对 |
@@ -307,6 +307,8 @@ UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple uv add pymilvus milvus-lit
 **命中判定（唯一口径，评估脚本按这个实现）**：一条命中的 `section_path` 小写包含 `expect_section`（小写、子串即可，`#2` 这类分块后缀不影响），或 `answer` 命中 `expect_any` 中任一关键词 —— 任一成立即为命中。`Top-1` = 第 1 条命中判定为真；`Top-3` = 前 3 条中任一为真。多块文档按块计，不按文档去重（同一节切出的兄弟块算不同命中）。
 
 **负例**（同样进 `kb_cases.jsonl`，`expect_found: false`）：`今天天气怎么样`、`帮我写一首诗`、`你有女朋友吗` 这类与商品/售后无关的问题，必须 `found=false`。只靠正例无法验证 `KB_MIN_SCORE` 真能挡垃圾，正负两端一起扫：跑 `0.20/0.25/0.30/0.35/0.40/0.45/0.50/0.55/0.60` 九档，候选值里取「没有任何正例丢掉 Top-1 且每条负例都被拒绝」前提下**两侧 margin 最平衡**的一档写回 `KB_MIN_SCORE` 与本文档。按此规则：最差负例 Top-1 = 0.4487、最弱正例 Top-1 = 0.6453，中点 0.5470 → 最近档位 **0.55**（正例 margin +0.0953、负例 margin +0.1013）。0.60 也满足「正例不掉 Top-1 + 负例全拒绝」，但正例 margin 只剩 +0.0453，不够平衡，故不取。`kb_fee_rephrase` 的 `expect_section` 收紧为 `商品与购物 FAQ > 运费怎么算`，避免 6 元说法所在的 `开票与配送 > 运费与包邮` 章节也满足该用例。
+
+**校准语料口径（重要）**：以上 Top-1/Top-3 与阈值是在 **55 块文档语料**（`data/kb` 六篇 + `faq` 表 3 条）上测的。跑过挖掘后新增的 `content_type='mined'` 块会参与排序：实测加入 3 条 mined 行后，一条 mined「邮费是多少」块把 `退换货运费承担` 挤出 Top-3，Top-3 降到 7/8、门禁 FAIL。结论：**mined 知识会改变召回排名**；召回门禁只对文档语料基线可复现，挖掘入库后必须重跑评估，必要时重新校准阈值或调整 mined 知识的入库策略（本章不做自动重校准）。
 
 `evals/run_kb_eval.py`：真实 SiliconFlow + 真实 Milvus Lite 跑一遍，打印每条 `query / score / 命中块 section_path / 判定`，汇总 Top-1、Top-3 与负例通过率，门禁 `Top-1 >= 0.75 且 Top-3 >= 0.90 且负例全部 found=false`；阈值扫描结果一并打印。评估必须真跑，不能只打印不看。
 
