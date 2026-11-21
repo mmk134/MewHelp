@@ -111,7 +111,7 @@ def load_document(path: Path, *, settings: Settings) -> list[KnowledgeRecord]:
                 answer=chunk.text,
                 section_path=section_path,
                 content_type=content_type,
-                is_key_clause=_is_key_clause(chunk.text),
+                is_key_clause=is_key_clause(chunk.text),
                 source_root=root,
             )
         )
@@ -167,7 +167,7 @@ def load_faq_records(rows: Iterable[FAQ]) -> tuple[list[KnowledgeRecord], list[s
                 answer=row.answer,
                 section_path=f"{_FAQ_TABLE_ROOT} > {row.category}",
                 content_type="faq",
-                is_key_clause=_is_key_clause(row.answer),
+                is_key_clause=is_key_clause(row.answer),
                 source_root=_FAQ_TABLE_ROOT,
             )
         )
@@ -219,5 +219,11 @@ def _document_root(text: str, path: Path) -> str:
     return first_heading if first_heading is not None else path.stem
 
 
-def _is_key_clause(answer: str) -> bool:
+def is_key_clause(answer: str) -> bool:
+    """Return True when ``answer`` mentions any key-clause keyword.
+
+    The rule is shared by every producer: Markdown documents, ``faq`` rows and
+    mined Q&A pairs (``app.knowledge.mining``) all flag ``is_key_clause`` from
+    their answer text.
+    """
     return any(keyword in answer for keyword in _KEY_CLAUSE_KEYWORDS)

@@ -113,12 +113,12 @@ KB_CHUNK_MAX_CHARS=600
 KB_CHUNK_OVERLAP_CHARS=80
 KB_TABLE_ROWS_PER_CHUNK=6
 KB_TOP_K=3
-KB_MIN_SCORE=0.35
+KB_MIN_SCORE=0.55
 ```
 
-`Settings` 增加对应字段：`embedding_base_url`、`embedding_model`、`embedding_api_key: SecretStr`、`embedding_dimension: int = 1024`、`knowledge_milvus_uri: str`、`kb_docs_dir`、`kb_chunk_max_chars=600`、`kb_chunk_overlap_chars=80`、`kb_table_rows_per_chunk=6`、`kb_top_k=3`、`kb_min_score=0.35`。校验：`kb_chunk_overlap_chars < kb_chunk_max_chars`，`embedding_dimension > 0`，`kb_top_k >= 1`。
+`Settings` 增加对应字段：`embedding_base_url`、`embedding_model`、`embedding_api_key: SecretStr`、`embedding_dimension: int = 1024`、`knowledge_milvus_uri: str`、`kb_docs_dir`、`kb_chunk_max_chars: int = Field(default=600, gt=0)`、`kb_chunk_overlap_chars: int = Field(default=80, ge=0)`、`kb_table_rows_per_chunk: int = Field(default=6, ge=1)`、`kb_top_k: int = Field(default=3, ge=1)`、`kb_min_score: float = Field(default=0.55, ge=0.0, le=1.0)`。校验：`kb_chunk_overlap_chars < kb_chunk_max_chars`，`embedding_dimension > 0`，`kb_top_k >= 1`（后两条同时由字段边界兜底）。
 
-`KB_MIN_SCORE` 是召回闸门：低于该余弦值的命中丢弃，`found` 才有意义（否则任何问题都能返回垃圾）。初值 0.35，由评估集校准，最终值写回本文档与 README。
+`KB_MIN_SCORE` 是召回闸门：低于该余弦值的命中丢弃，`found` 才有意义（否则任何问题都能返回垃圾）。**最终值 0.55**，由评估集校准（见 12.2）：扫描 `[0.20,0.25,0.30,0.35,0.40,0.45,0.50,0.55,0.60]`，在「没有任何正例丢掉 Top-1 且每条负例都被拒绝」的候选里取两侧 margin 最平衡的一档；最差负例 Top-1 为 0.4487、最弱正例 Top-1 为 0.6453，两者中点 0.5470，最近的扫描档位即 **0.55**（正例 margin +0.0953、负例 margin +0.1013）。0.60 同样满足门禁，但正例余量被压到 +0.0453，不如 0.55 平衡，故不取。
 
 ### 6.2 表结构
 
@@ -168,7 +168,7 @@ KB_MIN_SCORE=0.35
 - `section_path` 同时是「按来源清理」的锚点：文档块以该文档 h1 标题开头，`faq` 表行以 `FAQ 表 >` 开头，挖出的问答对以 `历史对话挖掘` 开头。
 - `content_type` 由文件名映射：`returns-policy.md→policy`、`billing-shipping.md→policy`、`member-benefits.md→policy`、`product-faq.md→faq`、`product-specs.md→spec`、`after-sales-manual.md→manual`，未列出的按 `manual` 兜底。
 - **`faq` 表行的冲突过滤**：`FAQ_SKIP_RULES`（问法 → 跳过原因）显式写死 4 条——`商品保修多久？`（文档明确 12 个月，seed 只说“不同商品”）、`发票怎么开？`（文档为收货后 30 天内申请）、`客服服务时间是什么？`（文档 9:00–22:00）、`运费怎么算？`（文档满 99 包邮/未满 10 元）。命中即跳过并打印 `SKIP faq#<id> <问法> → <原因>`；其余 3 条（退货政策/换货流程/发货时效）照常迁入。这是数据不是逻辑，README 与评估脚本引用同一份常量。
-- `is_key_clause`：正文命中关键词表（`运费`/`邮费`/`保修`/`退货`/`退款`/`时效`/`时限`/`不支持`/`除外`/`价保`/`赔付`/`责任`）任一即为 1，否则 0。纯规则、可测、不看 LLM 脸色。
+- `is_key_clause`：正文命中关键词表（`运费`/`邮费`/`保修`/`退货`/`退款`/`时效`/`时限`/`不支持`/`除外`/`价保`/`赔付`/`责任`）任一即为 1，否则 0。纯规则、可测、不看 LLM 脸色。规则实现为 `app.knowledge.loader.is_key_clause(answer)`，文档块、`faq` 表行与挖出的问答对（见 §10）**共用同一个规则**。
 - **向量化文本**：`f"{category}\n{questions}\n{answer}"`（固定格式，评估与重建都依赖它）。
 
 ## 8. 双写落库（`ingest.py`）
@@ -197,7 +197,8 @@ KB_MIN_SCORE=0.35
 - `build_knowledge` 命令默认幂等重跑；`--only-pending` 只补漏向量化的块（验收 2 演示用）。
 - `--simulate-crash-after N`：仅演示/测试用，嵌入 N 批后主动抛错退出，用来制造「中途被杀」的现场。
 - **按来源清理（默认开）**：重建某个来源时，该来源产出的自然键集合与库里已有的比对，**库里属于该来源、但本次不再产出的行删除**（先删 Milvus 向量再删行）。来源以 `section_path` 前缀识别：每个文档用它的 h1 标题、`faq` 表行用 `FAQ 表`、挖掘用 `历史对话挖掘`。没有这一步，章节标题改名或切分参数调整后会留下永远检索得到的僵尸块。
-- **`--recreate-collection` 的完整语义**：删集合 → 把所有 `knowledge_chunks` 行重置为 `vectorize_status='pending'`、`vector_id=NULL` → 重新嵌入回填。只删集合不重置状态会让一批 `done` 行永远没有向量（`--only-pending` 也捞不到），这是必须堵死的坑。
+- **挖掘是增量生产者，永不触发按来源清理**：`mining.py` 入 `knowledge_chunks` 时固定调用 `ingest_records(..., prune=False)`，因此**旧的挖掘行不会被自动 prune**（同一来源若走默认 prune，会把上一次挖到的数据删掉）。陈旧挖掘行由去重阶段（与已有 `questions` 的精确/余弦比较）以及需要全量重挖时的 `--recreate-collection` 处理；按来源清理这条路径服务的是文档/`faq` 的全量重建。
+- **`--recreate-collection` 的完整语义**：删集合 → 把所有 `knowledge_chunks` 行重置为 `vectorize_status='pending'`、`vector_id=NULL` → 重新嵌入回填。只删集合不重置状态会让一批 `done` 行永远没有向量（`--only-pending` 也捞不到），这是必须堵死的坑。命令实现上先解析/校验本次 `--docs` 与 `faq` 输入，**再**删集合与重置，避免坏路径先把库清空。
 - **验收 2 的计数口径**：`done` 行数 == 总行数，且 `SELECT COUNT(*) FROM knowledge_chunks WHERE vector_id IS NULL` 为 0，且 Milvus 集合 `num_entities` == 总行数。三个数一起看，避免只对上其中一个。
 
 ### 8.3 Milvus 集合
@@ -206,7 +207,7 @@ KB_MIN_SCORE=0.35
 - Schema：`id VARCHAR(64)` 主键 `auto_id=False`、`vector FLOAT_VECTOR(dim=EMBEDDING_DIMENSION)`、`chunk_id INT64`、`content_type VARCHAR(32)`。
 - 索引：`AUTOINDEX` + `metric_type=COSINE`（向量已归一化，COSINE 与 IP 排序等价，取 COSINE 便于解释）。
 - 检索返回 `chunk_id`，其余字段一律回 MySQL 取——Milvus 不承担原文职责。
-- 集合已存在且维度不符时：报明确错误并提示重建（`--recreate-collection`），不静默改 schema。
+- 集合已存在且维度不符时：报明确错误并提示重建（`--recreate-collection`），不静默改 schema。错误信息本身写明集合名、库里现有维度与期望维度，并直接点名恢复参数 `--recreate-collection`。
 - **`num_entities` 口径**：Milvus Lite 的 `num_entities` 读取的是集合统计，验收脚本用 `client.query(count(*))` 或 `get_collection_stats` 拿实时行数，二者以实跑为准（安装后先自检确认哪个可用）。
 
 ## 9. 在线检索（`retrieval.py`）与 `query_faq`
@@ -222,6 +223,9 @@ async def query_faq(query: str, limit: int = 3) -> dict
 - **构造方式**：`build_faq_tool(session_factory, settings=None, knowledge_service=None)`，`knowledge_service` 默认按 settings 惰性构造（第一次调用才连 Milvus），测试注入假实现。`build_default_registry` 签名不变。
 - **进程级单例**：聊天每轮都会重建注册表，不能每轮重连 Milvus / 重建 HTTP 客户端。新增 `app/knowledge/service.py` 的 `get_knowledge_service(settings)`（模块级 `lru_cache`，与 `get_engine` 同风格）与 `reset_knowledge_service()`（测试用），失败即抛，不缓存半成品。
 - **Prompt 同步**：`AGENT_SYSTEM_PROMPT_TEMPLATE` 里「query_faq 使用用户原话关键词，不要自行替换同义词」这条是为字面匹配写的，改造后改成「直接用用户原话描述的问题查询即可，无需自行改写」；`evals/tool_cases.jsonl` 的 FAQ 用例断言随之调整（见 12.2）。
+- **控制决策（最终评审补充）**：
+  - **(a) 冲突知识的回答优先级**：最终评审要求在 agent system prompt 增加一条「多条知识冲突时以工具结果 `category` 含「FAQ」的条目为准，只按该条目的数字作答」。已知局限：从 `faq` 表迁移过来的行 `category` 是原表的 `售后`/`发票`/`物流`/`服务`，不含「FAQ」，因此这条规则不覆盖这些迁移行（它们与文档冲突的 4 条已在建库时被 `FAQ_SKIP_RULES` 跳过，当前无实际冲突）。
+  - **(b) `KB_TOP_K` 的作用域**：`KB_TOP_K` 只决定检索器（`KnowledgeRetriever`）不带 `limit` 时的默认返回条数，是「默认值」而非在线上限；工具路径的条数由冻结的 `QueryFAQInput.limit`（1–5，默认 3）约束，`query_faq` 契约本章不改。因此 `KB_TOP_K` 不是工具侧的在线 cap，不能靠调它来限制工具返回条数。
 
 ## 10. 历史对话挖知识（`mining.py` + `mine_chat_knowledge.py`）
 
@@ -232,7 +236,7 @@ async def query_faq(query: str, limit: int = 3) -> dict
 5. **整体去重**（全部批次跑完后统一做，不边抽边入库）：
    - 文本层：问法归一化（去空白、去标点、转小写）后精确重复 → `discarded`；
    - 语义层：与「已保留项 + 知识库已有 questions」做嵌入余弦比较，`>= 0.92` 判近似重复 → `discarded`（阈值写成常量并在评估集上调）；
-   - 保留项 → 走同一套双写入库，`status='kept'`。
+   - 保留项 → 走同一套双写入库，`status='kept'`。入 `knowledge_chunks` 时与其他来源一致：`is_key_clause` 用 `answer` 文本跑 §7.2 的关键词规则（`app.knowledge.loader.is_key_clause`），不再硬编码为 0。
 6. **幂等**：`staging` 按 `(batch_no, question)` 查重，重跑不重复插入；入库仍靠自然键查重。
 
 ## 11. 命令与运行形态
@@ -302,7 +306,7 @@ UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple uv add pymilvus milvus-lit
 
 **命中判定（唯一口径，评估脚本按这个实现）**：一条命中的 `section_path` 小写包含 `expect_section`（小写、子串即可，`#2` 这类分块后缀不影响），或 `answer` 命中 `expect_any` 中任一关键词 —— 任一成立即为命中。`Top-1` = 第 1 条命中判定为真；`Top-3` = 前 3 条中任一为真。多块文档按块计，不按文档去重（同一节切出的兄弟块算不同命中）。
 
-**负例**（同样进 `kb_cases.jsonl`，`expect_found: false`）：`今天天气怎么样`、`帮我写一首诗`、`你有女朋友吗` 这类与商品/售后无关的问题，必须 `found=false`。只靠正例无法验证 `KB_MIN_SCORE` 真能挡垃圾，正负两端一起扫：跑 `0.20/0.25/0.30/0.35/0.40/0.45` 六档，取「正例 Top-1 不掉、负例全为 false」的最大阈值写回 `KB_MIN_SCORE` 与本文档。
+**负例**（同样进 `kb_cases.jsonl`，`expect_found: false`）：`今天天气怎么样`、`帮我写一首诗`、`你有女朋友吗` 这类与商品/售后无关的问题，必须 `found=false`。只靠正例无法验证 `KB_MIN_SCORE` 真能挡垃圾，正负两端一起扫：跑 `0.20/0.25/0.30/0.35/0.40/0.45/0.50/0.55/0.60` 九档，候选值里取「没有任何正例丢掉 Top-1 且每条负例都被拒绝」前提下**两侧 margin 最平衡**的一档写回 `KB_MIN_SCORE` 与本文档。按此规则：最差负例 Top-1 = 0.4487、最弱正例 Top-1 = 0.6453，中点 0.5470 → 最近档位 **0.55**（正例 margin +0.0953、负例 margin +0.1013）。0.60 也满足「正例不掉 Top-1 + 负例全拒绝」，但正例 margin 只剩 +0.0453，不够平衡，故不取。`kb_fee_rephrase` 的 `expect_section` 收紧为 `商品与购物 FAQ > 运费怎么算`，避免 6 元说法所在的 `开票与配送 > 运费与包邮` 章节也满足该用例。
 
 `evals/run_kb_eval.py`：真实 SiliconFlow + 真实 Milvus Lite 跑一遍，打印每条 `query / score / 命中块 section_path / 判定`，汇总 Top-1、Top-3 与负例通过率，门禁 `Top-1 >= 0.75 且 Top-3 >= 0.90 且负例全部 found=false`；阈值扫描结果一并打印。评估必须真跑，不能只打印不看。
 
@@ -329,7 +333,7 @@ UV_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple uv add pymilvus milvus-lit
 | --- | --- |
 | 嵌入接口超时/5xx | 重试 2 次（指数退避），仍失败则整批不提交，行保持 `pending`，命令非零退出 |
 | Milvus 写入失败 | 不回填，行保持 `pending`；重跑补写 |
-| Milvus 集合维度不符 | 明确报错并提示 `--recreate-collection`，不静默改 schema |
+| Milvus 集合维度不符 | 错误信息写明集合名、现有/期望维度并直接给出 `--recreate-collection`，不静默改 schema |
 | 文档解析出空块 | 跳过并 warn，不让空 answer 进库 |
 | `data/kb` 为空/不存在 | 命令报错退出，不静默建空库 |
 | 挖掘 LLM 返回非法 JSON | 重试 1 次，仍失败跳过该批并 warn，已抽批次照常入暂存 |

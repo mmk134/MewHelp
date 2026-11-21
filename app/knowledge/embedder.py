@@ -118,7 +118,13 @@ class EmbeddingClient:
         # The provider may return items out of order; honour ``index`` when every
         # item carries one, otherwise trust the response order.
         if all(isinstance(item, dict) and "index" in item for item in data):
-            data = sorted(data, key=lambda item: int(item["index"]))
+            try:
+                data = sorted(data, key=lambda item: int(item["index"]))
+            except (TypeError, ValueError, KeyError) as exc:
+                raise EmbeddingError(
+                    "embedding response has a malformed 'index' field; "
+                    "expected an integer"
+                ) from exc
         vectors: list[list[float]] = []
         for item in data:
             embedding = item.get("embedding") if isinstance(item, dict) else None

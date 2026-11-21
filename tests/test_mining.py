@@ -294,6 +294,30 @@ async def test_mine_fills_staging_and_dedupes(test_sessionmaker, clean_db, store
     assert "用户: 发票怎么开" in transcript
 
 
+async def test_mined_pair_key_clause_follows_answer_keywords(
+    test_sessionmaker, clean_db, store
+):
+    """Mined rows run the same key-clause rule as documents and FAQ rows."""
+    await seed_conversation(
+        test_sessionmaker, exchange("运费怎么算", "满 99 元包邮，未满收取 10 元运费")
+    )
+    llm = FakeJsonModel(
+        '[{"question":"运费怎么算","answer":"满 99 元包邮，未满收取 10 元运费"}]'
+    )
+
+    report = await mine(
+        session_factory=test_sessionmaker,
+        llm=llm,
+        embedder=FakeEmbedder(),
+        store=store,
+    )
+
+    assert report.kept == 1
+    [row] = await knowledge_rows(test_sessionmaker)
+    assert row.content_type == "mined"
+    assert row.is_key_clause is True
+
+
 async def test_semantic_duplicate_marked_discarded(
     test_sessionmaker, clean_db, store
 ):

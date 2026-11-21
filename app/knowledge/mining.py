@@ -21,7 +21,10 @@ The pipeline (design spec §10):
    an already-kept/reference question is ``>= dedupe_threshold``, becomes
    ``discarded``.  The survivors become ``KnowledgeRecord`` rows and go through
    :func:`ingest_records` with ``prune=False`` (mining is incremental: the
-   default full-source prune would delete pairs mined by earlier runs).
+   default full-source prune would delete pairs mined by earlier runs).  Like
+   documents and ``faq`` rows, each survivor gets ``is_key_clause`` from the
+   shared keyword rule over its answer text
+   (:func:`app.knowledge.loader.is_key_clause`).
 5. Mark survivors ``kept``.
 
 Reference questions for both dedupe layers are: pairs kept earlier in this
@@ -52,6 +55,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.db.models import Conversation, KnowledgeChunk, Message, QAExtractionStaging
 from app.knowledge.embedder import EmbeddingClient
 from app.knowledge.ingest import ingest_records
+from app.knowledge.loader import is_key_clause
 from app.knowledge.milvus_store import KnowledgeVectorStore
 from app.knowledge.models import KnowledgeRecord
 from app.knowledge.prompts import render_mining_prompt
@@ -211,7 +215,7 @@ async def mine(
             answer=pair.answer,
             section_path=_MINED_ROOT,
             content_type="mined",
-            is_key_clause=False,
+            is_key_clause=is_key_clause(pair.answer),
             source_root=_MINED_ROOT,
         )
         for _, pair in kept

@@ -178,10 +178,15 @@ def test_existing_collection_with_other_dimension_raises(tmp_path):
     first.close()
     second = KnowledgeVectorStore(uri=str(tmp_path / "kb.db"), dimension=DIMENSION * 2)
     try:
-        with pytest.raises(MilvusSchemaMismatchError):
+        with pytest.raises(MilvusSchemaMismatchError) as exc_info:
             second.ensure_collection()
     finally:
         second.close()
+
+    message = str(exc_info.value)
+    assert f"vector dim {DIMENSION}" in message
+    assert f"expected {DIMENSION * 2}" in message
+    assert "--recreate-collection" in message
 
 
 def test_second_process_gets_readable_lock_error(tmp_path):

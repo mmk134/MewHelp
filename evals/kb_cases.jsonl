@@ -1,5 +1,5 @@
 {"id": "kb_fee_synonym", "query": "邮费是多少", "expect_section": "运费怎么算", "expect_any": ["满 99 元包邮", "10 元运费"], "expect_found": true}
-{"id": "kb_fee_rephrase", "query": "寄一单要多少运费", "expect_section": "运费", "expect_any": ["满 99", "包邮", "基础运费"], "expect_found": true}
+{"id": "kb_fee_rephrase", "query": "寄一单要多少运费", "expect_section": "商品与购物 FAQ > 运费怎么算", "expect_any": ["10 元运费"], "expect_found": true}
 {"id": "kb_refund_timeliness", "query": "退款几天能到账", "expect_section": "退款时效", "expect_any": ["原路退回", "到账时效"], "expect_found": true}
 {"id": "kb_cat_bed_wash", "query": "猫窝能扔洗衣机吗", "expect_section": "猫窝是否可以机洗", "expect_any": ["机洗", "轻柔模式"], "expect_found": true}
 {"id": "kb_feeder_power_outage", "query": "喂食器断电了还喂吗", "expect_section": "自动喂食器 基础版", "expect_any": ["电池", "断电应对"], "expect_found": true}

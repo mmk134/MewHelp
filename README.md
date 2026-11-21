@@ -58,7 +58,7 @@ KB_MIN_SCORE=0.55
 - `KNOWLEDGE_MILVUS_URI`：Milvus Lite 的**数据目录**，不是单个文件。Milvus Lite 3.x 会在该路径建目录（内含 `LOCK`、collection 数据等），同一数据目录同时只允许一个进程持有。
 - **键名不能叫 `MILVUS_URI`**：`pymilvus` 在 import 阶段自己调 `load_dotenv()` 并把 `MILVUS_URI` 当服务端 URI 解析；`.env` 里出现 `MILVUS_URI=./data/knowledge.db` 会让 import 直接抛 `ConnectionConfigException: Illegal uri`。因此键名加 `KNOWLEDGE_` 前缀，`.env` 与 `.env.example` 里都不保留 `MILVUS_URI`。
 - `KB_DOCS_DIR`：Markdown 语料目录；`KB_CHUNK_MAX_CHARS` / `KB_CHUNK_OVERLAP_CHARS` / `KB_TABLE_ROWS_PER_CHUNK`：结构感知切分参数（表格按行分组且每块复刻表头，代码块整块保留）。
-- `KB_TOP_K`：在线检索返回条数上限（`query_faq` 的 `limit` 参数仍可覆盖，范围 1–5）。
+- `KB_TOP_K`：检索器（`KnowledgeRetriever`）在调用方不传 `limit` 时的**默认**返回条数，不是工具侧的在线上限。`query_faq` 的返回条数由第二章冻结的 `QueryFAQInput.limit` 约束（1–5，默认 3），本章不改该契约。
 - `KB_MIN_SCORE=0.55`：余弦相似度阈值，按召回评估实测校准：最差负例 0.4487、最弱正例 0.6453，0.55 让两侧余量都大于 0.09。低于阈值的候选直接丢弃，负例不会进入 MySQL 回取。（重建后重新嵌入会有 ±0.001 级浮动，取舍不变。）
 
 `.env` 已被 `.gitignore` 忽略，禁止提交真实密钥。
@@ -194,7 +194,7 @@ uv run python scripts/mine_chat_knowledge.py --max-conversations 20
 | `--max-conversations N` | 只处理最早的前 N 个会话，缺省全部 |
 | `--dedupe-threshold F` | 语义去重的余弦阈值，默认 0.92 |
 
-读 `conversations` / `messages` 的完整轮次 → 分批让 LLM 抽 Q&A（`temperature=0`，保证可复跑）→ 写 `qa_extraction_staging` → 精确去重 + 余弦语义去重 → 保留项入 `knowledge_chunks` 并向量化。固定 `prune=False`：挖掘是增量生产者，不会删除上次挖到的数据。
+读 `conversations` / `messages` 的完整轮次 → 分批让 LLM 抽 Q&A（`temperature=0`，保证可复跑）→ 写 `qa_extraction_staging` → 精确去重 + 余弦语义去重 → 保留项入 `knowledge_chunks` 并向量化。固定 `prune=False`：挖掘是增量生产者，不会自动删除上次挖到的数据（陈旧挖掘行由去重逻辑与 `--recreate-collection` 处理）。入库时与其他来源一致，`is_key_clause` 由答案文本跑关键条款关键词规则得出（答案含「运费/退货/退款/保修…」即为 1），不再固定为 0。
 
 ### 定时任务示例
 

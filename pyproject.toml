@@ -1,7 +1,7 @@
 [project]
 name = "mewhelp"
 version = "0.1.0"
-description = "MewHelp e-commerce customer service - chapter 2 function calling"
+description = "MewHelp e-commerce customer service - chapter 3 vector semantic retrieval"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi==0.141.1",

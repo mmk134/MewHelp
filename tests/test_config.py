@@ -76,13 +76,13 @@ def test_kb_settings_defaults_and_validation(
     assert settings.kb_chunk_overlap_chars == 80
     assert settings.kb_table_rows_per_chunk == 6
     assert settings.kb_top_k == 3
-    assert settings.kb_min_score == 0.35
+    assert settings.kb_min_score == 0.55
     assert settings.embedding_api_key.get_secret_value() == "sk-test"
     with pytest.raises(ValidationError, match="KB_CHUNK_OVERLAP_CHARS"):
         make_settings(kb_chunk_max_chars=50, kb_chunk_overlap_chars=80)
     with pytest.raises(ValidationError, match="EMBEDDING_DIMENSION"):
         make_settings(embedding_dimension=0)
-    with pytest.raises(ValidationError, match="KB_TOP_K"):
+    with pytest.raises(ValidationError, match="kb_top_k"):
         make_settings(kb_top_k=0)
 
 

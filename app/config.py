@@ -31,11 +31,11 @@ class Settings(BaseSettings):
     embedding_dimension: int = 1024
     knowledge_milvus_uri: str = Field(min_length=1)
     kb_docs_dir: str = Field(default="./data/kb", min_length=1)
-    kb_chunk_max_chars: int = 600
-    kb_chunk_overlap_chars: int = 80
-    kb_table_rows_per_chunk: int = 6
-    kb_top_k: int = 3
-    kb_min_score: float = 0.35
+    kb_chunk_max_chars: int = Field(default=600, gt=0)
+    kb_chunk_overlap_chars: int = Field(default=80, ge=0)
+    kb_table_rows_per_chunk: int = Field(default=6, ge=1)
+    kb_top_k: int = Field(default=3, ge=1)
+    kb_min_score: float = Field(default=0.55, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
     def validate_token_budgets(self) -> "Settings":

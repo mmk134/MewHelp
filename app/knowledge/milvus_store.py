@@ -91,7 +91,8 @@ class KnowledgeVectorStore:
             if existing_dimension != self.dimension:
                 raise MilvusSchemaMismatchError(
                     f"collection {self.collection!r} has vector dim "
-                    f"{existing_dimension}, expected {self.dimension}"
+                    f"{existing_dimension}, expected {self.dimension}; "
+                    "recreate it with --recreate-collection"
                 )
             # A data dir reopened by a fresh process starts in the released
             # state, so an existing collection must be loaded before use.

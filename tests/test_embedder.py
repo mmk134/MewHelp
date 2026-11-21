@@ -151,6 +151,27 @@ async def test_embed_keeps_response_order_without_index():
         await client.aclose()
 
 
+async def test_embed_non_numeric_index_raises_embedding_error():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"data": [{"embedding": [0.0] * DIMENSION, "index": "zero"}]},
+        )
+
+    client = EmbeddingClient(
+        base_url="http://e.local/v1",
+        api_key="k",
+        model="BAAI/bge-m3",
+        dimension=DIMENSION,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        with pytest.raises(EmbeddingError, match="index"):
+            await client.embed(["x"])
+    finally:
+        await client.aclose()
+
+
 async def test_embed_retries_then_succeeds():
     state = {"n": 0}
 

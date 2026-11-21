@@ -2,13 +2,17 @@
 
 Flow (spec 8.2 / 12.4):
 
-1. ``--recreate-collection`` drops and recreates the Milvus collection and resets
-   every MySQL row to ``pending`` (the vectors are gone, so every row must be
-   embedded again).
-2. ``--only-pending`` skips parsing entirely and only drains the pending work
+1. Unless ``--only-pending`` is given, every ``*.md`` file under ``--docs`` plus
+   every ``faq`` row is loaded into
+   :class:`~app.knowledge.models.KnowledgeRecord` objects *before* anything is
+   destroyed, so a missing/broken ``--docs`` fails without dropping the
+   collection or resetting the rows.
+2. ``--recreate-collection`` then drops and recreates the Milvus collection and
+   resets every MySQL row to ``pending`` (the vectors are gone, so every row must
+   be embedded again).
+3. ``--only-pending`` skips parsing entirely and only drains the pending work
    queue -- the resume path after an interrupted build.
-3. Otherwise every ``*.md`` file under ``--docs`` plus every ``faq`` row is loaded
-   into :class:`~app.knowledge.models.KnowledgeRecord` objects and handed to
+4. Otherwise the loaded records are handed to
    :func:`~app.knowledge.ingest.ingest_records`, which upserts the rows, prunes
    the rows this rebuild no longer produces (unless ``--no-prune``) and embeds
    the pending queue.
@@ -46,6 +50,7 @@ from app.knowledge.ingest import (
 )
 from app.knowledge.loader import load_documents, load_faq_records
 from app.knowledge.milvus_store import KnowledgeVectorStore
+from app.knowledge.models import KnowledgeRecord
 from app.knowledge.repository import KnowledgeChunkRepository
 
 
@@ -113,6 +118,30 @@ async def build(
 ) -> int:
     session_factory = get_sessionmaker(settings)
 
+    # Load and validate every input before destroying anything: a bad ``--docs``
+    # must fail before ``--recreate-collection`` drops the collection and resets
+    # every row, otherwise the knowledge base is left empty and unvectorized.
+    records: list[KnowledgeRecord] = []
+    faq_records: list[KnowledgeRecord] = []
+    if not args.only_pending:
+        docs_dir: Path = (
+            args.docs if args.docs is not None else Path(settings.kb_docs_dir)
+        )
+        records, skipped_files = load_documents(docs_dir, settings=settings)
+        for line in skipped_files:
+            print(line)
+
+        faq_rows = await _load_faq_rows(session_factory)
+        faq_records, skipped_faq = load_faq_records(faq_rows)
+        for line in skipped_faq:
+            print(line)
+
+        print(
+            f"docs_dir={docs_dir} doc_records={len(records)} "
+            f"faq_rows={len(faq_rows)} faq_records={len(faq_records)} "
+            f"prune={not args.no_prune}"
+        )
+
     if args.recreate_collection:
         await asyncio.to_thread(store.recreate)
         async with session_factory() as session:
@@ -139,21 +168,6 @@ async def build(
         )
         return 0
 
-    docs_dir: Path = args.docs if args.docs is not None else Path(settings.kb_docs_dir)
-    records, skipped_files = load_documents(docs_dir, settings=settings)
-    for line in skipped_files:
-        print(line)
-
-    faq_rows = await _load_faq_rows(session_factory)
-    faq_records, skipped_faq = load_faq_records(faq_rows)
-    for line in skipped_faq:
-        print(line)
-
-    print(
-        f"docs_dir={docs_dir} doc_records={len(records)} "
-        f"faq_rows={len(faq_rows)} faq_records={len(faq_records)} "
-        f"prune={not args.no_prune}"
-    )
     report = await ingest_records(
         [*records, *faq_records],
         session_factory=session_factory,
