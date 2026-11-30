@@ -238,6 +238,31 @@ uv run python -m evals.run_mining_eval
   > 口径提醒：以上数字是在 **55 块文档语料**（`data/kb` 六篇 + `faq` 表 3 条）上测的。跑过挖掘后，新增的 `mined` 块会参与排序——实测加 3 条 mined 行就有 mined「邮费是多少」块把 `退换货运费承担` 挤出 Top-3，Top-3 掉到 7/8、门禁 FAIL。**挖掘入库后必须重跑召回评估**，必要时重新校准阈值。
 - `run_mining_eval`：4 条标注会话，三条门禁——必抽问法出现、禁止问法不出现、每条抽出的答案都要能在对话里找到 ≥6 字连续片段（防编造）。
 
+## 章节分支与发布
+
+`main` 是累积主干，永远等于「最新完成的那一章」。每章开一条短分支开发，完成后 fast-forward 合回 `main`，并在合完的位置打 tag，用 tag 固化章节快照：
+
+| tag | 内容 |
+| --- | --- |
+| `ch01-final` | 第一章：纯聊天 + SSE |
+| `ch02-final` | 第二章：Function Calling 工具链 |
+| `ch03-final` | 第三章：知识库与向量语义检索 |
+
+日常流程（以第四章为例）：
+
+```bash
+git checkout main && git pull
+git checkout -b ch04-<topic>
+# ... 实现、评审、测试 ...
+git checkout main && git merge --ff-only ch04-<topic>
+git tag ch04-final
+git push origin main --tags
+```
+
+- 想复现某一章的状态：`git checkout ch02-final`（tag 指向的提交始终可检出，不依赖分支是否还在）。
+- `ch01-pure-chat` / `ch02-function-calling` / `ch03-vector-retrieval` 三条旧分支保留为只读快照，方便按章对照；新章节不再新增长期分支。
+- 远端 `origin` 在 GitHub，默认分支是 `main`。
+
 ## 已知限制
 
 - 在线检索是 dense 单路：只用 BGE-M3 稠密向量做余弦检索，没有关键词/BM25、没有稀疏向量、没有混合检索、没有 rerank 重排。
